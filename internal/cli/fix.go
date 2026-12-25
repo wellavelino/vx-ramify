@@ -148,6 +148,9 @@ func (a *app) applyCmd() *cobra.Command {
 				if err := json.Unmarshal(b, &ext); err != nil {
 					return errs.Refusedf("parse --fix-file: %v", err)
 				}
+				if !ext.Verified {
+					return errs.Refusedf("--fix-file %s is not marked verified; re-run `vx-ramify extract-fix`", fixFile)
+				}
 				originals = ext.Originals
 				steps = ext.MinimalSteps
 			case len(args) == 1:

@@ -163,10 +163,12 @@ func parseProcAddr(s string) (netip.AddrPort, bool) {
 type connPlan struct {
 	now      netip.Addr
 	kept     bool
+	branched bool
 	reserved string
 	rpAll    string
 	rpEth0   string
 	loAddrs  map[netip.Addr]bool
+	staleLo  []netip.Addr // inherited lo aliases from parent generation no longer needed
 	ports    map[uint16]bool
 	groups   map[addrPair][]conn
 }
@@ -232,6 +234,12 @@ func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reas
 				p.groups[pair] = append(p.groups[pair], c)
 			}
 		}
+		for _, old := range nets[i].olds {
+			if old != p.now && !p.loAddrs[old] {
+				p.staleLo = append(p.staleLo, old)
+			}
+		}
+		slices.SortFunc(p.staleLo, func(a, b netip.Addr) int { return a.Compare(b) })
 		if p.kept && !ends[i].tools {
 			reason = "a machine lacks ip or nft: install iproute2 and nftables before forking"
 		}
@@ -278,16 +286,44 @@ func (p connPlan) sortedGroups() []addrPair {
 	})
 }
 
+// flushInheritedScript removes any inherited parent nftables table and old lo
+// aliases inside a branched child copy when no connections are kept on that VM.
+func flushInheritedScript(n connNet) string {
+	var b strings.Builder
+	b.WriteString(guestPath)
+	b.WriteString("nft delete table ip " + nftTable + " 2>/dev/null || true\n")
+	for _, old := range n.olds {
+		if old != n.now {
+			fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", old)
+		}
+	}
+	b.WriteString("true\n")
+	return b.String()
+}
+
 // incoming installs Phase 1 rules: lo aliases, port reservations, loose rp_filter,
 // and prerouting rewrite of incoming wire packets to socket addresses.
-// Deletes any prior nftTable first so branching a copy works cleanly.
+// Deletes any prior nftTable and stale lo aliases so branching a copy works cleanly.
 func (p connPlan) incoming() string {
 	if !p.kept {
-		return ""
+		if !p.branched {
+			return ""
+		}
+		var b strings.Builder
+		b.WriteString(guestPath)
+		b.WriteString("nft delete table ip " + nftTable + " 2>/dev/null || true\n")
+		for _, a := range p.staleLo {
+			fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", a)
+		}
+		b.WriteString("true\n")
+		return b.String()
 	}
 	var b strings.Builder
 	b.WriteString(guestPath + "set -e\n")
 	b.WriteString("nft delete table ip " + nftTable + " 2>/dev/null || true\n")
+	for _, a := range p.staleLo {
+		fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", a)
+	}
 	for _, a := range p.sortedAddrs() {
 		fmt.Fprintf(&b, "ip addr replace %s/32 dev lo\n", a)
 	}
@@ -404,10 +440,22 @@ func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, cp *Cop
 		return 0, err
 	}
 	plans, kept, reason := planConns(nets, ends)
+	branched := cp.Parent != ""
+	for i := range plans {
+		plans[i].branched = branched
+	}
 	if reason != "" {
+		if branched {
+			_ = each(work, func(i int) string { return flushInheritedScript(nets[i]) }, nil)
+		}
 		return 0, errors.New(reason)
 	}
 	if kept == 0 {
+		if branched {
+			if err := each(work, func(i int) string { return flushInheritedScript(nets[i]) }, nil); err != nil {
+				return 0, err
+			}
+		}
 		return 0, nil
 	}
 	err := each(work, func(i int) string { return plans[i].incoming() }, nil)

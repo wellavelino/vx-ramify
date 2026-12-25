@@ -340,12 +340,12 @@ func (s *Server) run(ctx context.Context, in runArgs) (commandOut, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
-	var out bytes.Buffer
-	code, err := s.Exec(runCtx, in.Copy, in.Machine, &out, "sh", "-c", in.Command)
+	out := newCappedWriter(maxOutput)
+	code, err := s.Exec(runCtx, in.Copy, in.Machine, out, "sh", "-c", in.Command)
 	if err != nil {
 		return commandOut{}, err
 	}
-	text, cut := trimOutput(out.String(), maxOutput)
+	text, cut := out.String()
 	return commandOut{ExitCode: code, Output: text, Cut: cut}, nil
 }
 
@@ -360,12 +360,12 @@ func (s *Server) check(ctx context.Context, in copyArgs) (checkOut, error) {
 	case <-ctx.Done():
 		return checkOut{}, ctx.Err()
 	}
-	var out bytes.Buffer
-	code, err := s.Check(ctx, in.Copy, oc.takenAt, &out)
+	out := newCappedWriter(maxOutput)
+	code, err := s.Check(ctx, in.Copy, oc.takenAt, out)
 	if err != nil {
 		return checkOut{}, err
 	}
-	text, cut := trimOutput(out.String(), maxOutput)
+	text, cut := out.String()
 	return checkOut{Passed: code == 0, Output: text, Cut: cut}, nil
 }
 
@@ -393,6 +393,13 @@ func (s *Server) extractFix(ctx context.Context, in extractArgs) (*fork.ExtractR
 	}
 	if _, err := s.requireOwned(base, false); err != nil {
 		return nil, err
+	}
+	// Honor --serial-check so extract_fix never collides with concurrent check calls.
+	select {
+	case s.checking <- struct{}{}:
+		defer func() { <-s.checking }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return s.ExtractFix(ctx, in.Copy, base)
 }
@@ -464,10 +471,51 @@ func (s *Server) cleanupAll() {
 	}
 }
 
-func trimOutput(s string, max int) (string, bool) {
-	if len(s) <= max {
-		return s, false
+// cappedWriter bounds memory to max bytes by retaining the first half and a
+// rolling window of the last half, safe for concurrent Write calls.
+type cappedWriter struct {
+	mu   sync.Mutex
+	half int
+	head bytes.Buffer
+	tail []byte
+	cut  bool
+}
+
+func newCappedWriter(max int) *cappedWriter {
+	return &cappedWriter{half: max / 2}
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	orig := len(p)
+	if rem := w.half - w.head.Len(); rem > 0 {
+		take := min(rem, len(p))
+		w.head.Write(p[:take])
+		p = p[take:]
 	}
-	half := max / 2
-	return s[:half] + "\n... [output truncated] ...\n" + s[len(s)-half:], true
+	if len(p) > 0 {
+		if len(w.tail)+len(p) > w.half {
+			w.cut = true
+			if len(p) >= w.half {
+				w.tail = append(w.tail[:0], p[len(p)-w.half:]...)
+			} else {
+				drop := len(w.tail) + len(p) - w.half
+				w.tail = append(w.tail[:0], w.tail[drop:]...)
+				w.tail = append(w.tail, p...)
+			}
+		} else {
+			w.tail = append(w.tail, p...)
+		}
+	}
+	return orig, nil
+}
+
+func (w *cappedWriter) String() (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.cut {
+		return w.head.String() + string(w.tail), false
+	}
+	return w.head.String() + "\n... [output truncated] ...\n" + string(w.tail), true
 }

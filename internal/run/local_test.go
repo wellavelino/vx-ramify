@@ -43,3 +43,20 @@ func TestTailLineBoundary(t *testing.T) {
 		t.Fatalf("tail = %q", got)
 	}
 }
+
+func TestLocalSharedStdoutStderrNoRace(t *testing.T) {
+	var buf bytes.Buffer
+	err := (Local{}).Run(context.Background(), Cmd{
+		Name:   "sh",
+		Args:   []string{"-c", "for i in $(seq 1 50); do echo out$i; echo err$i >&2; done"},
+		Stdout: &buf,
+		Stderr: &buf,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	s := buf.String()
+	if !strings.Contains(s, "out50") || !strings.Contains(s, "err50") {
+		t.Fatalf("missing expected combined output: %q", s)
+	}
+}

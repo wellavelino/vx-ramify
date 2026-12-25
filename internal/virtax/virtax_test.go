@@ -78,6 +78,9 @@ func TestSelectMachines(t *testing.T) {
 	if _, err := SelectMachines(all, []string{"app"}, "net_1", ""); err == nil {
 		t.Fatal("expected error when combining selectors")
 	}
+	if _, err := SelectMachines(all, nil, "", "absent="); err == nil {
+		t.Fatal("expected absent= label not to match machines lacking the label key")
+	}
 }
 
 func TestClientQueryAndNotFound(t *testing.T) {

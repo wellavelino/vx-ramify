@@ -123,3 +123,37 @@ func TestPlanConnsRefusesOversizedReservedPorts(t *testing.T) {
 		t.Fatalf("expected reserved byte limit refusal, got reason=%q", reason)
 	}
 }
+
+func TestBranchedCopyFlushesStaleRulesAndLoopback(t *testing.T) {
+	// Machine 0 kept only its gen1 socket (10.64.1.2), so gen0 alias 10.64.0.2 is stale.
+	// Machine 2 has no kept sockets at all, so its inherited nft table + lo aliases must be flushed.
+	nets := []connNet{
+		{olds: []netip.Addr{mustAddr("10.64.1.2"), mustAddr("10.64.0.2")}, now: mustAddr("10.64.2.2")},
+		{olds: []netip.Addr{mustAddr("10.64.1.3"), mustAddr("10.64.0.3")}, now: mustAddr("10.64.2.3")},
+		{olds: []netip.Addr{mustAddr("10.64.1.4"), mustAddr("10.64.0.4")}, now: mustAddr("10.64.2.4")},
+	}
+	ends := []connEnd{
+		{tools: true, conns: []conn{{self: mustAP("10.64.1.2:40001"), peer: mustAP("10.64.1.3:5432")}}},
+		{tools: true, conns: []conn{{self: mustAP("10.64.1.3:5432"), peer: mustAP("10.64.1.2:40001")}}},
+		{tools: true},
+	}
+	plans, kept, reason := planConns(nets, ends)
+	if reason != "" || kept != 1 {
+		t.Fatalf("planConns: kept=%d reason=%q", kept, reason)
+	}
+	for i := range plans {
+		plans[i].branched = true
+	}
+	in0 := plans[0].incoming()
+	if !strings.Contains(in0, "ip addr del 10.64.0.2/32 dev lo") {
+		t.Fatalf("machine 0 should remove stale gen0 alias:\n%s", in0)
+	}
+	in2 := plans[2].incoming()
+	if !strings.Contains(in2, "nft delete table ip "+nftTable) || !strings.Contains(in2, "ip addr del 10.64.0.4/32 dev lo") {
+		t.Fatalf("machine 2 (no kept conns) should flush inherited nft table and lo aliases:\n%s", in2)
+	}
+	flush0 := flushInheritedScript(nets[0])
+	if !strings.Contains(flush0, "nft delete table ip "+nftTable) || !strings.Contains(flush0, "ip addr del 10.64.0.2/32 dev lo") {
+		t.Fatalf("flushInheritedScript missing cleanup:\n%s", flush0)
+	}
+}

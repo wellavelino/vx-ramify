@@ -433,8 +433,10 @@ func SelectMachines(all []Machine, machines []string, network, label string) ([]
 	}
 	var out []Machine
 	for _, m := range all {
-		if m.Phase == PhaseRunning && m.Labels[k] == v {
-			out = append(out, m)
+		if m.Phase == PhaseRunning {
+			if val, exists := m.Labels[k]; exists && val == v {
+				out = append(out, m)
+			}
 		}
 	}
 	if len(out) == 0 {

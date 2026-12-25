@@ -188,11 +188,16 @@ func (a *app) inOwnSession(ctx context.Context) error {
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
+	var waitErr error
 	select {
-	case err := <-done:
-		return err
+	case waitErr = <-done:
 	case <-ctx.Done():
 		_ = c.Process.Signal(syscall.SIGTERM)
-		return <-done
+		waitErr = <-done
 	}
+	var ee *exec.ExitError
+	if errors.As(waitErr, &ee) {
+		return &exitCodeError{code: ee.ExitCode()}
+	}
+	return waitErr
 }

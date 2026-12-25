@@ -126,13 +126,14 @@ func (m *Manager) Diff(ctx context.Context, baseCopy, targetCopy string) (*DiffR
 	_ = inParallel(len(roles), func(i int) error {
 		role := roles[i]
 		md := MachineDiff{Role: role}
-		var bOut, tOut bytes.Buffer
+		bOut := limitedBuffer{left: 1 << 20}
+		tOut := limitedBuffer{left: 1 << 20}
 		var bErr, tErr error
 		_ = inParallel(2, func(side int) error {
 			if side == 0 {
-				bErr = m.ExecRaw(ctx, baseCopy, role, strings.NewReader(diffProbeScript), &bOut, io.Discard, "bash", "-s", "--", sinceUnix)
+				bErr = m.ExecRaw(ctx, baseCopy, role, strings.NewReader(diffProbeScript), &bOut, io.Discard, "timeout", "-k", "1", "10", "bash", "-s", "--", sinceUnix)
 			} else {
-				tErr = m.ExecRaw(ctx, targetCopy, role, strings.NewReader(diffProbeScript), &tOut, io.Discard, "bash", "-s", "--", sinceUnix)
+				tErr = m.ExecRaw(ctx, targetCopy, role, strings.NewReader(diffProbeScript), &tOut, io.Discard, "timeout", "-k", "1", "10", "bash", "-s", "--", sinceUnix)
 			}
 			return nil
 		})
@@ -142,8 +143,8 @@ func (m *Manager) Diff(ctx context.Context, baseCopy, targetCopy string) (*DiffR
 		if tErr != nil {
 			md.ProbeErrorTgt = tErr.Error()
 		}
-		bp := parseDiffProbe(bOut.String())
-		tp := parseDiffProbe(tOut.String())
+		bp := parseDiffProbe(bOut.buf.String())
+		tp := parseDiffProbe(tOut.buf.String())
 		md.BaseConns = bp.conns
 		md.TargetConns = tp.conns
 		md.StartedProcs, md.StoppedProcs = diffStringSets(bp.procs, tp.procs)
@@ -253,17 +254,35 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 	if len(steps) == 0 {
 		return nil, errs.Refusedf("copy %q has no commands beyond baseline %q", opts.Copy, baselineName)
 	}
+	baseRoles := map[string]bool{}
+	for _, cm := range base.Machines {
+		baseRoles[cm.Role] = true
+	}
+	for _, st := range steps {
+		if len(st.Argv) == 0 {
+			return nil, errs.Refusedf("ledger entry #%d has empty argv", st.Seq)
+		}
+		if !baseRoles[st.Role] {
+			return nil, errs.Refusedf("baseline %q has no machine role %q referenced by ledger entry #%d", baselineName, st.Role, st.Seq)
+		}
+	}
 
 	maxTrials := opts.MaxTrials
-	if maxTrials <= 0 {
+	switch {
+	case maxTrials == 0:
 		maxTrials = 32
+	case maxTrials < 2:
+		return nil, errs.Refusedf("--max-trials must be at least 2 (need baseline and full-ledger verification)")
 	}
 
 	trials := 0
 	memo := map[string]bool{}
-	prefix := fmt.Sprintf("dd-%d", m.now().Unix()%100000)
+	prefix := "dd-" + randomHex(4)
 
 	testSubset := func(indices []int) (bool, error) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		key := indexKey(indices)
 		if prev, ok := memo[key]; ok {
 			return prev, nil
@@ -281,10 +300,15 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 		defer func() {
 			clean, cancel := virtax.CleanupContext(ctx)
 			defer cancel()
-			_, _ = m.Destroy(clean, []string{tmpName})
+			if _, derr := m.Destroy(clean, []string{tmpName}); derr != nil {
+				m.logf("warning: failed to clean up extract-fix trial branch %s: %v", tmpName, derr)
+			}
 		}()
 
 		for _, idx := range indices {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
 			st := steps[idx]
 			_ = m.ExecRaw(ctx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
 		}
@@ -527,6 +551,9 @@ func (m *Manager) Apply(ctx context.Context, originals []OriginMachine, steps []
 	}
 	plan := make([]ApplyStep, len(steps))
 	for i, st := range steps {
+		if len(st.Argv) == 0 {
+			return nil, errs.Refusedf("repair step %d has empty command argv", i+1)
+		}
 		orig, ok := byRole[st.Role]
 		if !ok || orig.Instance == "" {
 			return nil, errs.Refusedf("no original Virtax machine recorded for role %q", st.Role)

@@ -4,6 +4,7 @@
 package fork
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,17 @@ func (m *Manager) copyPath(name string) string {
 }
 
 func (m *Manager) lockCopy(name string) (unlock func(), err error) {
+	return m.acquireCopyLock(context.Background(), name, false)
+}
+
+// lockCopyWait acquires copy name's exclusive flock, polling briefly until
+// available or ctx is canceled. Used for serializing concurrent ledger appends
+// and concurrent branches off the same parent copy.
+func (m *Manager) lockCopyWait(ctx context.Context, name string) (unlock func(), err error) {
+	return m.acquireCopyLock(ctx, name, true)
+}
+
+func (m *Manager) acquireCopyLock(ctx context.Context, name string, wait bool) (unlock func(), err error) {
 	if err := ValidName(name); err != nil {
 		return nil, &errs.Error{Kind: errs.Refused, Err: err}
 	}
@@ -152,14 +164,24 @@ func (m *Manager) lockCopy(name string) (unlock func(), err error) {
 	if err != nil {
 		return nil, errs.Preflightf("open lock %s: %v", path, err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			f.Close()
+			return nil, errs.Preflightf("flock %s: %v", path, err)
+		}
+		if !wait {
+			f.Close()
 			return nil, errs.Refusedf("copy %s is busy: another vx-ramify command holds %s", name, path)
 		}
-		return nil, errs.Preflightf("flock %s: %v", path, err)
+		if serr := m.sleep(ctx, 10*time.Millisecond); serr != nil {
+			f.Close()
+			return nil, serr
+		}
 	}
-	return func() { _ = f.Close() }, nil
 }
 
 func (m *Manager) writeCopy(c *Copy) error {

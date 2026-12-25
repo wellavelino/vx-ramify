@@ -325,3 +325,78 @@ func TestFreezeResumesOnPauseFailure(t *testing.T) {
 		t.Fatalf("machines left paused after error: %v", fc.paused)
 	}
 }
+
+func TestConcurrentExecPreservesAllLedgerEntries(t *testing.T) {
+	fc := newFakeCluster()
+	m := &Manager{
+		StateDir: t.TempDir(),
+		Client:   &virtax.Client{Runner: fc, Log: io.Discard},
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	}
+	if _, err := m.Fork(context.Background(), ForkSelector{Machines: []string{"app", "db"}}, []string{"c1"}); err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+
+	const n = 10
+	if err := inParallel(n, func(i int) error {
+		return m.Exec(context.Background(), "c1", "app", nil, io.Discard, io.Discard, "echo", fmt.Sprintf("cmd-%d", i))
+	}); err != nil {
+		t.Fatalf("parallel Exec: %v", err)
+	}
+	cp, err := m.Show("c1")
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if len(cp.Ledger) != n {
+		t.Fatalf("ledger has %d entries, want %d", len(cp.Ledger), n)
+	}
+}
+
+func TestCancelDuringKeepConnectionsRollsBackCopy(t *testing.T) {
+	fc := newFakeCluster()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Cancel context during the keepConnections probe phase by intercepting the
+	// second Machines() call after copies boot.
+	origRunner := fc
+	var listCalls int
+	var mu sync.Mutex
+	wrapped := cancelAfterMachines{
+		base: origRunner,
+		onList: func() {
+			mu.Lock()
+			listCalls++
+			n := listCalls
+			mu.Unlock()
+			// Call 1 = preflight, Call 2 = post-boot IP resolution before keepConnections.
+			if n == 2 {
+				cancel()
+			}
+		},
+	}
+
+	m := &Manager{
+		StateDir: t.TempDir(),
+		Client:   &virtax.Client{Runner: wrapped, Log: io.Discard},
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	}
+	if _, err := m.Fork(ctx, ForkSelector{Machines: []string{"app", "db"}}, []string{"c1"}); err == nil {
+		t.Fatal("expected Fork error when canceled during keepConnections")
+	}
+	if _, err := m.Show("c1"); err == nil {
+		t.Fatal("expected canceled copy c1 to be rolled back, not left Ready")
+	}
+}
+
+type cancelAfterMachines struct {
+	base   *fakeCluster
+	onList func()
+}
+
+func (c cancelAfterMachines) Run(ctx context.Context, cmd run.Cmd) error {
+	if len(cmd.Args) >= 2 && cmd.Args[0] == "machine" && cmd.Args[1] == "list" {
+		c.onList()
+	}
+	return c.base.Run(ctx, cmd)
+}

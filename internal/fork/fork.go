@@ -2,6 +2,8 @@ package fork
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -115,6 +117,12 @@ func repeated(names []string) string {
 	return ""
 }
 
+// ValidateCopyNames validates copy names and `<copy>-<role>` lengths before
+// executing a fork or starting an on-alert listener.
+func ValidateCopyNames(roles, names []string) error {
+	return checkCopyNames(roles, names)
+}
+
 func checkCopyNames(roles, names []string) error {
 	if len(names) == 0 {
 		return errs.Refusedf("specify at least one copy name")
@@ -195,15 +203,21 @@ func (m *Manager) Fork(ctx context.Context, sel ForkSelector, names []string) (*
 // mapping (for `apply`) and command Ledger snapshot up to the branch point, and
 // preserve live TCP connections across generations.
 func (m *Manager) Branch(ctx context.Context, fromCopy string, names []string) (*ForkResult, error) {
+	if slices.Contains(names, fromCopy) {
+		return nil, errs.Refusedf("branch target name cannot be the parent copy %q", fromCopy)
+	}
+	unlockParent, err := m.lockCopyWait(ctx, fromCopy)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockParent()
+
 	parent, err := m.Show(fromCopy)
 	if err != nil {
 		return nil, err
 	}
 	if !parent.Ready {
 		return nil, errs.Refusedf("copy %q is not ready and cannot be branched", fromCopy)
-	}
-	if slices.Contains(names, fromCopy) {
-		return nil, errs.Refusedf("branch target name cannot be the parent copy %q", fromCopy)
 	}
 	allMachines, err := m.Client.Machines(ctx)
 	if err != nil {
@@ -419,6 +433,9 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 
 		// Copy ci's VMs are all answering: fetch their IPs and restore TCP sockets right now.
 		list, lerr := m.Client.Machines(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if lerr != nil {
 			kerrs[ci] = lerr
 			return nil
@@ -432,9 +449,15 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 			cp.Machines[k].Address = nets[k].now.String()
 		}
 		cp.Connections, kerrs[ci] = m.keepConnections(ctx, m.Client, cp, nets)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	timed("start_and_conns")
 
@@ -518,9 +541,10 @@ func (m *Manager) freeze(ctx context.Context, sources []sourceVM, res *ForkResul
 	})
 	// Critical fix: never start captures if ctx was canceled while pausing!
 	if err == nil && ctx.Err() == nil {
+		suffix := randomHex(4)
 		err = inParallel(len(sources), func(i int) error {
 			var cerr error
-			points[i], cerr = c.StartCapture(work, sources[i].instance, "vx-ramify-"+sources[i].role)
+			points[i], cerr = c.StartCapture(work, sources[i].instance, "vx-ramify-"+sources[i].role+"-"+suffix)
 			return cerr
 		})
 	}
@@ -647,7 +671,10 @@ func (m *Manager) destroyCopy(ctx context.Context, cp *Copy) error {
 	all = append(all, merrs...)
 
 	// Clean up any orphaned boot disks tagged for this copy.
-	if disks, derr := m.Client.Disks(ctx); derr == nil {
+	disks, derr := m.Client.Disks(ctx)
+	if derr != nil {
+		all = append(all, fmt.Errorf("list disks for cleanup: %w", derr))
+	} else {
 		wantTags := map[string]bool{}
 		for _, cm := range cp.Machines {
 			wantTags[cp.MachineTag(cm.Role)] = true
@@ -725,19 +752,23 @@ func (m *Manager) exec(ctx context.Context, copyName, role string, record bool, 
 		} else if err != nil {
 			code = 1
 		}
-		_ = m.appendLedger(copyName, LedgerEntry{
+		if lerr := m.appendLedger(ctx, copyName, LedgerEntry{
 			Timestamp:  started.UTC(),
 			Role:       role,
 			Argv:       slices.Clone(argv),
 			ExitCode:   code,
 			DurationMs: m.now().Sub(started).Milliseconds(),
-		})
+		}); lerr != nil {
+			m.logf("warning: failed to record ledger entry for %s: %v", copyName, lerr)
+		}
 	}
 	return err
 }
 
-func (m *Manager) appendLedger(copyName string, entry LedgerEntry) error {
-	unlock, err := m.lockCopy(copyName)
+func (m *Manager) appendLedger(ctx context.Context, copyName string, entry LedgerEntry) error {
+	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	unlock, err := m.lockCopyWait(lockCtx, copyName)
 	if err != nil {
 		return err
 	}
@@ -793,4 +824,10 @@ func addrString(a netip.Addr) string {
 		return ""
 	}
 	return a.String()
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

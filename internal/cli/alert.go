@@ -57,7 +57,15 @@ func (a *app) onAlertCmd() *cobra.Command {
 			a.stderr = tolerant{a.stderr}
 
 			m := a.manager()
-			if _, err := m.ResolveSelector(cmd.Context(), sel); err != nil {
+			chosen, err := m.ResolveSelector(cmd.Context(), sel)
+			if err != nil {
+				return err
+			}
+			roles := make([]string, len(chosen))
+			for i, vm := range chosen {
+				roles[i] = vm.Role()
+			}
+			if err := fork.ValidateCopyNames(roles, args); err != nil {
 				return err
 			}
 

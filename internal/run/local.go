@@ -22,15 +22,34 @@ func (Local) Run(ctx context.Context, c Cmd) error {
 	return wrap(ctx, c, cmd.Run(), tail)
 }
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 func buildCmd(ctx context.Context, c Cmd) (*exec.Cmd, *Tail) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = c.Stdin
-	cmd.Stdout = c.Stdout
+	stdout, stderr := c.Stdout, c.Stderr
+	// When stdout and stderr target the same non-nil writer, wrap it because
+	// cmd.Stderr is wrapped in io.MultiWriter (making cmd.Stdout != cmd.Stderr)
+	// so os/exec copies the two pipes concurrently from separate goroutines.
+	if stdout != nil && stderr != nil && stdout == stderr {
+		sw := &syncWriter{w: stdout}
+		stdout, stderr = sw, sw
+	}
+	cmd.Stdout = stdout
 	tail := NewTail(stderrTailMax)
-	if c.Stderr != nil {
-		cmd.Stderr = io.MultiWriter(c.Stderr, tail)
+	if stderr != nil {
+		cmd.Stderr = io.MultiWriter(stderr, tail)
 	} else {
 		cmd.Stderr = tail
 	}
