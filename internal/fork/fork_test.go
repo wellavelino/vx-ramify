@@ -53,12 +53,12 @@ func (fc *fakeCluster) addMachine(id, name, netID, ip, knownAs string, labels ma
 	m.Phase = virtax.PhaseRunning
 	m.Labels = labels
 	m.Shape.Devices = []struct {
-		Kind    string `json:"kind"`
-		Name    string `json:"name"`
-		Network string `json:"network"`
-		Address string `json:"address"`
-		KnownAs string `json:"known_as"`
-	}{{Kind: "net", Name: "eth0", Network: netID, Address: ip, KnownAs: knownAs}}
+		Kind    string   `json:"kind"`
+		Name    string   `json:"name"`
+		Network string   `json:"network"`
+		Address string   `json:"address"`
+		Names   []string `json:"names"`
+	}{{Kind: "net", Name: "eth0", Network: netID, Address: ip, Names: []string{knownAs}}}
 	fc.machines[id] = m
 }
 

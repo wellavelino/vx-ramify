@@ -24,38 +24,38 @@ func TestSelectMachines(t *testing.T) {
 			Labels: map[string]string{"stack": "shop"},
 			Shape: struct {
 				Devices []struct {
-					Kind    string `json:"kind"`
-					Name    string `json:"name"`
-					Network string `json:"network"`
-					Address string `json:"address"`
-					KnownAs string `json:"known_as"`
+					Kind    string   `json:"kind"`
+					Name    string   `json:"name"`
+					Network string   `json:"network"`
+					Address string   `json:"address"`
+					Names   []string `json:"names"`
 				} `json:"devices"`
 			}{Devices: []struct {
-				Kind    string `json:"kind"`
-				Name    string `json:"name"`
-				Network string `json:"network"`
-				Address string `json:"address"`
-				KnownAs string `json:"known_as"`
-			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.2", KnownAs: "app"}}},
+				Kind    string   `json:"kind"`
+				Name    string   `json:"name"`
+				Network string   `json:"network"`
+				Address string   `json:"address"`
+				Names   []string `json:"names"`
+			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.2", Names: []string{"app"}}}},
 		},
 		{
 			ID: "m_2", Name: "db", Phase: PhaseRunning,
 			Labels: map[string]string{"stack": "shop"},
 			Shape: struct {
 				Devices []struct {
-					Kind    string `json:"kind"`
-					Name    string `json:"name"`
-					Network string `json:"network"`
-					Address string `json:"address"`
-					KnownAs string `json:"known_as"`
+					Kind    string   `json:"kind"`
+					Name    string   `json:"name"`
+					Network string   `json:"network"`
+					Address string   `json:"address"`
+					Names   []string `json:"names"`
 				} `json:"devices"`
 			}{Devices: []struct {
-				Kind    string `json:"kind"`
-				Name    string `json:"name"`
-				Network string `json:"network"`
-				Address string `json:"address"`
-				KnownAs string `json:"known_as"`
-			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.3", KnownAs: "db"}}},
+				Kind    string   `json:"kind"`
+				Name    string   `json:"name"`
+				Network string   `json:"network"`
+				Address string   `json:"address"`
+				Names   []string `json:"names"`
+			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.3", Names: []string{"db"}}}},
 		},
 		{ID: "m_3", Name: "old", Phase: PhaseStopped, Labels: map[string]string{"stack": "shop"}},
 	}

@@ -47,11 +47,11 @@ type Machine struct {
 	Labels map[string]string `json:"labels"`
 	Shape  struct {
 		Devices []struct {
-			Kind    string `json:"kind"`
-			Name    string `json:"name"`
-			Network string `json:"network"`
-			Address string `json:"address"`
-			KnownAs string `json:"known_as"`
+			Kind    string   `json:"kind"`
+			Name    string   `json:"name"`
+			Network string   `json:"network"`
+			Address string   `json:"address"`
+			Names   []string `json:"names"`
 		} `json:"devices"`
 	} `json:"shape"`
 }
@@ -89,11 +89,11 @@ func (m Machine) NetworkID() string {
 }
 
 // Role returns the DNS alias other machines use to reach m on its network,
-// preferring explicit known_as and falling back to m.Name or m.ID.
+// preferring explicit Virtax `names` aliases and falling back to m.Name or m.ID.
 func (m Machine) Role() string {
 	for _, d := range m.Shape.Devices {
-		if d.Kind == "net" && d.Name == NetDevice && d.KnownAs != "" {
-			return d.KnownAs
+		if d.Kind == "net" && d.Name == NetDevice && len(d.Names) > 0 && d.Names[0] != "" {
+			return d.Names[0]
 		}
 	}
 	if m.Name != "" {

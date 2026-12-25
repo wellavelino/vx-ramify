@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Complete 5-beat end-to-end demo of vx-ramify:
+#   Beat 1: Live uncommitted Postgres TX -> fork t1 t2 -> COMMIT vs ROLLBACK (same pg_backend_pid)
+#   Beat 2: Inject stuck stock-count lock -> orders pile up in app RAM + Redis RAM
+#   Beat 3: Fork prod ONCE -> zero-prod-pause `branch` into 4 parallel repair attempts
+#           (restart-app, restart-redis, restart-db ALL REJECTED; surgical fix ACCEPTED)
+#   Beat 4: `diff` + `extract-fix` (Zeller ddmin collapses 8 exploratory cmds -> 1 verified cmd)
+#   Beat 5: `apply --fix-file fix.json --yes` heals live production -> 0 orders lost!
+#
+# Usage: ./demo/run-demo.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=/dev/null
+source ./.demo-env
+
+RAMIFY=${RAMIFY:-vx-ramify}
+
+cleanup() {
+  "$RAMIFY" destroy base try-restart-app try-restart-redis try-restart-db try-agent --yes >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "=================================================================="
+echo "BEAT 1: Live TCP transaction across isolated Virtax networks"
+echo "=================================================================="
+./transaction.sh t1 t2
+
+echo
+echo "=================================================================="
+echo "BEAT 2: Inject production fault (locked orders table)"
+echo "=================================================================="
+./break.sh
+
+echo
+echo "=================================================================="
+echo "BEAT 3: Fork prod ONCE, branch 4 repair copies (0 ms prod pause)"
+echo "=================================================================="
+echo "\$ $RAMIFY fork base --network $NET_ID"
+"$RAMIFY" fork base --network "$NET_ID"
+
+echo
+echo "\$ $RAMIFY branch base try-restart-app try-restart-redis try-restart-db try-agent"
+"$RAMIFY" branch base try-restart-app try-restart-redis try-restart-db try-agent
+
+echo
+echo "--- Repair 1: Restart app (loses app RAM buffer) ---"
+"$RAMIFY" exec try-restart-app app -- /usr/local/bin/start-app
+./check.sh try-restart-app || true
+
+echo
+echo "--- Repair 2: Restart Redis (loses Redis RAM queue) ---"
+"$RAMIFY" exec try-restart-redis redis -- /usr/local/bin/start-redis
+./check.sh try-restart-redis || true
+
+echo
+echo "--- Repair 3: Restart Postgres (breaks worker's live TCP socket) ---"
+"$RAMIFY" exec try-restart-db db -- bash -lc 'read -r v c _ < <(pg_lsclusters -h); setsid pg_ctlcluster "$v" "$c" restart </dev/null >/dev/null 2>&1'
+./check.sh try-restart-db || true
+
+echo
+echo "--- Repair 4: Agent investigation (7 read-only probes + 1 surgical fix) ---"
+"$RAMIFY" exec try-agent app -- ps -eo pid,comm,args >/dev/null
+"$RAMIFY" exec try-agent app -- ss -tan state established >/dev/null
+"$RAMIFY" exec try-agent redis -- redis-cli llen queue >/dev/null
+"$RAMIFY" exec try-agent redis -- redis-cli client list >/dev/null
+"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT pid, application_name, state, wait_event FROM pg_stat_activity WHERE datname='shop'" >/dev/null
+"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT relation::regclass, mode, granted, pid FROM pg_locks WHERE relation IS NOT NULL" >/dev/null
+"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'"
+"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT count(*) FROM orders" >/dev/null
+./check.sh try-agent
+
+echo
+echo "=================================================================="
+echo "BEAT 4: Diff & Delta-Debugged Verified Fix Extraction (ddmin)"
+echo "=================================================================="
+echo "\$ $RAMIFY diff base try-agent"
+"$RAMIFY" diff base try-agent
+
+echo
+echo "\$ $RAMIFY extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh"
+"$RAMIFY" extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh
+
+echo
+echo "--- Generated verified script (fix.sh) ---"
+cat fix.sh
+
+echo
+echo "=================================================================="
+echo "BEAT 5: Close the loop on live production (dry-run -> apply)"
+echo "=================================================================="
+echo "\$ $RAMIFY apply --fix-file fix.json"
+"$RAMIFY" apply --fix-file fix.json
+
+echo
+echo "\$ $RAMIFY apply --fix-file fix.json --yes"
+"$RAMIFY" apply --fix-file fix.json --yes
+
+echo
+echo "--- Verifying live original production system ---"
+./check.sh --originals
+
+echo
+echo "ALL 5 BEATS PASSED."

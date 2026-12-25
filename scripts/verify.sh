@@ -25,7 +25,7 @@ CGO_ENABLED=1 go test -race -count=1 ./...
 
 step "shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -s bash scripts/verify.sh
+  shellcheck -s bash scripts/verify.sh scripts/virtax-pause-repro.sh demo/up.sh demo/transaction.sh demo/break.sh demo/check.sh demo/run-demo.sh demo/down.sh
 else
   echo "shellcheck: not on PATH, skipped"
 fi
