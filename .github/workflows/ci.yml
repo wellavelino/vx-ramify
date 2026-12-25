@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (gofmt, vet, build, race tests, shellcheck, staticcheck, govulncheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck nftables iproute2
+      - name: Install staticcheck and govulncheck
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: bash scripts/verify.sh
+      - name: Real Linux netns TCP preservation (gen1 fork + gen2 branch + rp_filter=1)
+        run: |
+          set -o pipefail
+          go test -c -o /tmp/fork.test ./internal/fork
+          sudo VX_RAMIFY_TEST_NETNS=1 /tmp/fork.test -test.run TestKeepConnectionsForReal -test.v | tee /tmp/netns.log
+          grep -q -- '--- PASS: TestKeepConnectionsForReal' /tmp/netns.log

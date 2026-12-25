@@ -1,0 +1,64 @@
+package fork
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestDDMinFindsMinimalSubset(t *testing.T) {
+	// 12 commands where only indices 4 and 9 are strictly required together
+	// (simulating an AI agent running 10 diagnostic commands + 2 real fix steps).
+	all := make([]int, 12)
+	for i := range all {
+		all[i] = i
+	}
+	trials := 0
+	got, err := ddmin(all, func(cand []int) (bool, error) {
+		trials++
+		return slices.Contains(cand, 4) && slices.Contains(cand, 9), nil
+	})
+	if err != nil {
+		t.Fatalf("ddmin: %v", err)
+	}
+	if !slices.Equal(got, []int{4, 9}) {
+		t.Fatalf("ddmin = %v, want [4 9]", got)
+	}
+	if trials > 25 {
+		t.Fatalf("ddmin took too many trials: %d", trials)
+	}
+}
+
+func TestDDMinFindsSingleStep(t *testing.T) {
+	all := make([]int, 16)
+	for i := range all {
+		all[i] = i
+	}
+	got, err := ddmin(all, func(cand []int) (bool, error) {
+		return slices.Contains(cand, 11), nil
+	})
+	if err != nil {
+		t.Fatalf("ddmin: %v", err)
+	}
+	if !slices.Equal(got, []int{11}) {
+		t.Fatalf("ddmin = %v, want [11]", got)
+	}
+}
+
+func TestRenderFixScriptAndDiffSets(t *testing.T) {
+	originals := []OriginMachine{
+		{Role: "db", Instance: "m_db01", Name: "db"},
+	}
+	steps := []LedgerEntry{
+		{Role: "db", Argv: []string{"psql", "-U", "postgres", "-d", "shop", "-c", "SELECT pg_terminate_backend(123)"}},
+	}
+	script := RenderFixScript(originals, steps)
+	if !strings.Contains(script, "vx machine exec m_db01 --no-terminal -- psql -U postgres -d shop -c 'SELECT pg_terminate_backend(123)'") {
+		t.Fatalf("unexpected script:\n%s", script)
+	}
+
+	added, removed := diffStringSets([]string{"shopdemo serve", "shopdemo stock-count"}, []string{"shopdemo serve", "worker"})
+	if !slices.Equal(added, []string{"worker"}) || !slices.Equal(removed, []string{"shopdemo stock-count"}) {
+		t.Fatalf("diffStringSets: added=%v removed=%v", added, removed)
+	}
+}

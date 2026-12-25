@@ -1,0 +1,564 @@
+package fork
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wellavelino/vx-ramify/internal/errs"
+	"github.com/wellavelino/vx-ramify/internal/run"
+	"github.com/wellavelino/vx-ramify/internal/virtax"
+)
+
+// MachineDiff summarizes runtime state differences between a baseline copy and
+// a target copy for one machine role.
+type MachineDiff struct {
+	Role           string   `json:"role"`
+	StartedProcs   []string `json:"started_procs,omitempty"`
+	StoppedProcs   []string `json:"stopped_procs,omitempty"`
+	BaseConns      int      `json:"base_conns"`
+	TargetConns    int      `json:"target_conns"`
+	ModifiedFiles  []string `json:"modified_files,omitempty"`
+	ProbeErrorBase string   `json:"probe_error_base,omitempty"`
+	ProbeErrorTgt  string   `json:"probe_error_target,omitempty"`
+}
+
+// DiffResult captures the runtime and command-ledger diff between two copies.
+type DiffResult struct {
+	Base     string        `json:"base"`
+	Target   string        `json:"target"`
+	Machines []MachineDiff `json:"machines"`
+	Ledger   []LedgerEntry `json:"ledger,omitempty"` // commands run in Target after diverging from Base
+}
+
+const diffProbeScript = guestPath + `echo "===PROCS==="
+ps -eo comm=,args= --no-headers 2>/dev/null | grep -v -E '^(ps|bash|sh|grep|timeout) ' | sort -u || true
+echo "===CONNS==="
+awk 'NR>1 && $4=="01" {n++} END {print n+0}' /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo 0
+echo "===FILES==="
+SINCE="$1"
+if [ -n "$SINCE" ]; then
+  find /etc /opt /srv /app /var/lib -xdev -maxdepth 4 -type f -newermt "@$SINCE" 2>/dev/null | sort | head -n 50 || true
+fi
+`
+
+type parsedDiffProbe struct {
+	procs []string
+	conns int
+	files []string
+}
+
+func parseDiffProbe(out string) parsedDiffProbe {
+	var res parsedDiffProbe
+	section := ""
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		switch line {
+		case "===PROCS===":
+			section = "procs"
+			continue
+		case "===CONNS===":
+			section = "conns"
+			continue
+		case "===FILES===":
+			section = "files"
+			continue
+		}
+		if line == "" {
+			continue
+		}
+		switch section {
+		case "procs":
+			res.procs = append(res.procs, line)
+		case "conns":
+			if n, err := strconv.Atoi(line); err == nil {
+				res.conns += n
+			}
+		case "files":
+			res.files = append(res.files, line)
+		}
+	}
+	return res
+}
+
+// Diff compares runtime state (processes, open TCP connections, modified files)
+// and command ledgers between baseCopy and targetCopy.
+func (m *Manager) Diff(ctx context.Context, baseCopy, targetCopy string) (*DiffResult, error) {
+	base, err := m.Show(baseCopy)
+	if err != nil {
+		return nil, err
+	}
+	target, err := m.Show(targetCopy)
+	if err != nil {
+		return nil, err
+	}
+	if !base.Ready || !target.Ready {
+		return nil, errs.Refusedf("both copies must be ready to diff")
+	}
+
+	// Collect roles present in both copies.
+	baseRoles := map[string]bool{}
+	for _, cm := range base.Machines {
+		baseRoles[cm.Role] = true
+	}
+	var roles []string
+	for _, cm := range target.Machines {
+		if baseRoles[cm.Role] {
+			roles = append(roles, cm.Role)
+		}
+	}
+	if len(roles) == 0 {
+		return nil, errs.Refusedf("copies %q and %q share no common machine roles", baseCopy, targetCopy)
+	}
+
+	sinceUnix := ""
+	if !target.TakenAt.IsZero() {
+		sinceUnix = strconv.FormatInt(target.TakenAt.Unix(), 10)
+	}
+
+	diffs := make([]MachineDiff, len(roles))
+	_ = inParallel(len(roles), func(i int) error {
+		role := roles[i]
+		md := MachineDiff{Role: role}
+		var bOut, tOut bytes.Buffer
+		var bErr, tErr error
+		_ = inParallel(2, func(side int) error {
+			if side == 0 {
+				bErr = m.ExecRaw(ctx, baseCopy, role, strings.NewReader(diffProbeScript), &bOut, io.Discard, "bash", "-s", "--", sinceUnix)
+			} else {
+				tErr = m.ExecRaw(ctx, targetCopy, role, strings.NewReader(diffProbeScript), &tOut, io.Discard, "bash", "-s", "--", sinceUnix)
+			}
+			return nil
+		})
+		if bErr != nil {
+			md.ProbeErrorBase = bErr.Error()
+		}
+		if tErr != nil {
+			md.ProbeErrorTgt = tErr.Error()
+		}
+		bp := parseDiffProbe(bOut.String())
+		tp := parseDiffProbe(tOut.String())
+		md.BaseConns = bp.conns
+		md.TargetConns = tp.conns
+		md.StartedProcs, md.StoppedProcs = diffStringSets(bp.procs, tp.procs)
+		md.ModifiedFiles = tp.files
+		diffs[i] = md
+		return nil
+	})
+
+	// Compute target ledger entries after the common prefix with base.
+	common := 0
+	for common < len(base.Ledger) && common < len(target.Ledger) &&
+		base.Ledger[common].Role == target.Ledger[common].Role &&
+		slices.Equal(base.Ledger[common].Argv, target.Ledger[common].Argv) {
+		common++
+	}
+	return &DiffResult{
+		Base:     baseCopy,
+		Target:   targetCopy,
+		Machines: diffs,
+		Ledger:   slices.Clone(target.Ledger[common:]),
+	}, nil
+}
+
+func diffStringSets(before, after []string) (added, removed []string) {
+	bset := map[string]bool{}
+	for _, s := range before {
+		bset[s] = true
+	}
+	aset := map[string]bool{}
+	for _, s := range after {
+		aset[s] = true
+		if !bset[s] {
+			added = append(added, s)
+		}
+	}
+	for _, s := range before {
+		if !aset[s] {
+			removed = append(removed, s)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(removed)
+	return added, removed
+}
+
+// CheckFunc judges a candidate copy from outside (returns passed=true on exit 0).
+type CheckFunc func(ctx context.Context, copyName string, takenAt time.Time) (passed bool, output string, err error)
+
+// ExtractOptions configures delta-debugged repair minimization.
+type ExtractOptions struct {
+	Copy      string    // repaired copy containing the command ledger
+	Baseline  string    // untouched baseline copy to branch fresh trials from (defaults to Copy.Parent)
+	Check     CheckFunc // external referee oracle
+	MaxTrials int       // safety cap on trial branches (default 32)
+}
+
+// ExtractResult is the verified minimal repair produced by delta debugging.
+type ExtractResult struct {
+	SourceCopy    string          `json:"source_copy"`
+	Baseline      string          `json:"baseline"`
+	OriginalSteps int             `json:"original_steps"`
+	MinimalSteps  []LedgerEntry   `json:"minimal_steps"`
+	DroppedSteps  int             `json:"dropped_steps"`
+	Trials        int             `json:"trials"`
+	Verified      bool            `json:"verified"`
+	Originals     []OriginMachine `json:"originals"`
+	Script        string          `json:"script"`
+}
+
+// ExtractFix runs Zeller's ddmin (delta debugging) over copy's command ledger
+// by branching clean ephemeral copies from Baseline (zero pause on production!)
+// and testing candidate subsets against the external Check referee.
+func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*ExtractResult, error) {
+	if opts.Check == nil {
+		return nil, errs.Refusedf("extract-fix requires an external check command")
+	}
+	src, err := m.Show(opts.Copy)
+	if err != nil {
+		return nil, err
+	}
+	if len(src.Ledger) == 0 {
+		return nil, errs.Refusedf("copy %q has no recorded commands in its ledger", opts.Copy)
+	}
+	baselineName := opts.Baseline
+	if baselineName == "" {
+		baselineName = src.Parent
+	}
+	if baselineName == "" {
+		return nil, errs.Refusedf("specify --baseline <copy> (copy %q was not branched from a parent copy)", opts.Copy)
+	}
+	base, err := m.Show(baselineName)
+	if err != nil {
+		return nil, err
+	}
+	if !base.Ready {
+		return nil, errs.Refusedf("baseline copy %q is not ready", baselineName)
+	}
+
+	// Only minimize commands executed after diverging from baseline.
+	common := 0
+	for common < len(base.Ledger) && common < len(src.Ledger) &&
+		base.Ledger[common].Role == src.Ledger[common].Role &&
+		slices.Equal(base.Ledger[common].Argv, src.Ledger[common].Argv) {
+		common++
+	}
+	steps := slices.Clone(src.Ledger[common:])
+	if len(steps) == 0 {
+		return nil, errs.Refusedf("copy %q has no commands beyond baseline %q", opts.Copy, baselineName)
+	}
+
+	maxTrials := opts.MaxTrials
+	if maxTrials <= 0 {
+		maxTrials = 32
+	}
+
+	trials := 0
+	memo := map[string]bool{}
+	prefix := fmt.Sprintf("dd-%d", m.now().Unix()%100000)
+
+	testSubset := func(indices []int) (bool, error) {
+		key := indexKey(indices)
+		if prev, ok := memo[key]; ok {
+			return prev, nil
+		}
+		if trials >= maxTrials {
+			return false, nil
+		}
+		trials++
+		tmpName := fmt.Sprintf("%s-%d", prefix, trials)
+		m.logf("extract-fix trial %d: testing %d/%d steps on branch %s", trials, len(indices), len(steps), tmpName)
+		res, err := m.Branch(ctx, baselineName, []string{tmpName})
+		if err != nil {
+			return false, fmt.Errorf("trial %d branch: %w", trials, err)
+		}
+		defer func() {
+			clean, cancel := virtax.CleanupContext(ctx)
+			defer cancel()
+			_, _ = m.Destroy(clean, []string{tmpName})
+		}()
+
+		for _, idx := range indices {
+			st := steps[idx]
+			_ = m.ExecRaw(ctx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
+		}
+		passed, _, cerr := opts.Check(ctx, tmpName, res.TakenAt)
+		if cerr != nil {
+			return false, fmt.Errorf("trial %d check: %w", trials, cerr)
+		}
+		memo[key] = passed
+		return passed, nil
+	}
+
+	// Sanity check 1: baseline alone must NOT already pass.
+	if emptyOK, err := testSubset(nil); err != nil {
+		return nil, err
+	} else if emptyOK {
+		return nil, errs.Refusedf("baseline %q already passes the check without any repair commands", baselineName)
+	}
+
+	allIdx := make([]int, len(steps))
+	for i := range steps {
+		allIdx[i] = i
+	}
+	// Sanity check 2: full ledger must reproduce the passing fix on a fresh branch.
+	if fullOK, err := testSubset(allIdx); err != nil {
+		return nil, err
+	} else if !fullOK {
+		return nil, errs.FailedError(fmt.Errorf("replaying all %d commands from %q on a fresh branch did not pass the check", len(steps), opts.Copy))
+	}
+
+	minimalIdx, err := ddmin(allIdx, testSubset)
+	if err != nil {
+		return nil, err
+	}
+	minimal := make([]LedgerEntry, len(minimalIdx))
+	for i, idx := range minimalIdx {
+		minimal[i] = steps[idx]
+	}
+
+	return &ExtractResult{
+		SourceCopy:    opts.Copy,
+		Baseline:      baselineName,
+		OriginalSteps: len(steps),
+		MinimalSteps:  minimal,
+		DroppedSteps:  len(steps) - len(minimal),
+		Trials:        trials,
+		Verified:      true,
+		Originals:     slices.Clone(src.Originals),
+		Script:        RenderFixScript(src.Originals, minimal),
+	}, nil
+}
+
+// ddmin implements Andreas Zeller's delta-debugging minimization algorithm over
+// an ordered slice of step indices, memoizing tested subsets to minimize Virtax
+// branch trials.
+func ddmin(subset []int, test func([]int) (bool, error)) ([]int, error) {
+	memo := map[string]bool{}
+	eval := func(cand []int) (bool, error) {
+		k := indexKey(cand)
+		if v, ok := memo[k]; ok {
+			return v, nil
+		}
+		ok, err := test(cand)
+		if err != nil {
+			return false, err
+		}
+		memo[k] = ok
+		return ok, nil
+	}
+
+	n := 2
+	cur := slices.Clone(subset)
+	for len(cur) >= 2 {
+		if n > len(cur) {
+			n = len(cur)
+		}
+		reduced := false
+		chunks := splitChunks(cur, n)
+
+		// 1. Try each individual chunk alone.
+		for _, ch := range chunks {
+			ok, err := eval(ch)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				cur = ch
+				n = 2
+				reduced = true
+				break
+			}
+		}
+		if reduced {
+			continue
+		}
+
+		// 2. Try each complement (cur minus one chunk). For n==2, complements are
+		// identical to the two chunks already tested above.
+		if n > 2 {
+			for i := range chunks {
+				comp := complement(chunks, i)
+				if len(comp) == 0 {
+					continue
+				}
+				ok, err := eval(comp)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					cur = comp
+					n = max(n-1, 2)
+					reduced = true
+					break
+				}
+			}
+			if reduced {
+				continue
+			}
+		}
+
+		// 3. Increase granularity until single elements.
+		if n >= len(cur) {
+			break
+		}
+		n = min(n*2, len(cur))
+	}
+	return cur, nil
+}
+
+func splitChunks(items []int, n int) [][]int {
+	var out [][]int
+	base := len(items) / n
+	rem := len(items) % n
+	pos := 0
+	for i := range n {
+		sz := base
+		if i < rem {
+			sz++
+		}
+		if sz == 0 {
+			continue
+		}
+		out = append(out, slices.Clone(items[pos:pos+sz]))
+		pos += sz
+	}
+	return out
+}
+
+func complement(chunks [][]int, skip int) []int {
+	var out []int
+	for i, ch := range chunks {
+		if i == skip {
+			continue
+		}
+		out = append(out, ch...)
+	}
+	return out
+}
+
+func indexKey(indices []int) string {
+	var b strings.Builder
+	for i, idx := range indices {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(idx))
+	}
+	return b.String()
+}
+
+// RenderFixScript generates a self-contained shell script applying steps to
+// the original Virtax machines via `vx machine exec`.
+func RenderFixScript(originals []OriginMachine, steps []LedgerEntry) string {
+	byRole := map[string]OriginMachine{}
+	for _, o := range originals {
+		byRole[o.Role] = o
+	}
+	var b strings.Builder
+	b.WriteString("#!/usr/bin/env bash\n")
+	b.WriteString("# Verified minimal repair extracted by vx-ramify\n")
+	b.WriteString("set -euo pipefail\n\n")
+	for _, st := range steps {
+		target := st.Role
+		if o, ok := byRole[st.Role]; ok && o.Instance != "" {
+			target = o.Instance
+			fmt.Fprintf(&b, "# role: %s (%s)\n", o.Role, o.Name)
+		}
+		b.WriteString("vx machine exec " + shellQuote(target) + " --no-terminal --")
+		for _, a := range st.Argv {
+			b.WriteByte(' ')
+			b.WriteString(shellQuote(a))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("@%_+=:,./-", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ApplyStep describes one step executed (or planned) against an original VM.
+type ApplyStep struct {
+	Seq      int      `json:"seq"`
+	Role     string   `json:"role"`
+	Instance string   `json:"instance"`
+	Argv     []string `json:"argv"`
+	ExitCode int      `json:"exit_code,omitempty"`
+	Output   string   `json:"output,omitempty"`
+}
+
+// ApplyResult summarizes a dry-run or live apply onto the original Virtax VMs.
+type ApplyResult struct {
+	DryRun  bool        `json:"dry_run"`
+	Applied bool        `json:"applied"`
+	Steps   []ApplyStep `json:"steps"`
+}
+
+// Apply replays steps onto the original Virtax machines recorded in originals.
+// When applyNow is false, it returns the dry-run plan without running anything.
+func (m *Manager) Apply(ctx context.Context, originals []OriginMachine, steps []LedgerEntry, applyNow bool) (*ApplyResult, error) {
+	if len(steps) == 0 {
+		return nil, errs.Refusedf("no repair steps to apply")
+	}
+	byRole := map[string]OriginMachine{}
+	for _, o := range originals {
+		byRole[o.Role] = o
+	}
+	plan := make([]ApplyStep, len(steps))
+	for i, st := range steps {
+		orig, ok := byRole[st.Role]
+		if !ok || orig.Instance == "" {
+			return nil, errs.Refusedf("no original Virtax machine recorded for role %q", st.Role)
+		}
+		plan[i] = ApplyStep{
+			Seq:      i + 1,
+			Role:     st.Role,
+			Instance: orig.Instance,
+			Argv:     slices.Clone(st.Argv),
+		}
+	}
+	res := &ApplyResult{DryRun: !applyNow, Steps: plan}
+	if !applyNow {
+		return res, nil
+	}
+
+	for i := range res.Steps {
+		st := &res.Steps[i]
+		var out bytes.Buffer
+		c := &virtax.Client{Runner: m.Client.Runner, Log: &out}
+		err := c.Exec(ctx, st.Instance, nil, &out, st.Argv...)
+		st.Output = out.String()
+		if err != nil {
+			var ee *run.ExitError
+			if errors.As(err, &ee) {
+				st.ExitCode = ee.Code
+			} else {
+				st.ExitCode = 1
+			}
+			return res, fmt.Errorf("apply step %d (%s/%s): %w", st.Seq, st.Role, st.Instance, err)
+		}
+	}
+	res.Applied = true
+	return res, nil
+}
