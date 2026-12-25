@@ -1,0 +1,11 @@
+# Binaries
+/vx-ramify
+/bin/
+/dist/
+*.test
+
+# Local state & logs
+.state/
+results/
+*.log
+*.json.tmp
