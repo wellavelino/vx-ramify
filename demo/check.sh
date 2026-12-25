@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 source ./.demo-env
 
 RAMIFY=${RAMIFY:-vx-ramify}
-CHECK_WAIT=${CHECK_WAIT:-15}
+CHECK_WAIT=${CHECK_WAIT:-8}
 
 TARGET=${1:-${RAMIFY_COPY:-}}
 if [ -z "$TARGET" ]; then
@@ -60,13 +60,13 @@ worker_end=$(wait_file worker.ended)
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-on app sh -c 'sort -n /run/demo/confirmed 2>/dev/null | uniq' >"$tmp/confirmed"
-on db psql -U postgres -d shop -Atc 'SELECT id FROM orders ORDER BY id' >"$tmp/stored"
+on app sh -c 'LC_ALL=C sort -u /run/demo/confirmed 2>/dev/null || true' >"$tmp/confirmed"
+on db psql -U postgres -d shop -Atc 'SELECT id FROM orders' | LC_ALL=C sort -u >"$tmp/stored"
 
 confirmed_n=$(wc -l <"$tmp/confirmed")
 stored_n=$(wc -l <"$tmp/stored")
-lost=$(comm -23 "$tmp/confirmed" "$tmp/stored" | wc -l)
-extra=$(comm -13 "$tmp/confirmed" "$tmp/stored" | wc -l)
+lost=$(LC_ALL=C comm -23 "$tmp/confirmed" "$tmp/stored" | wc -l)
+extra=$(LC_ALL=C comm -13 "$tmp/confirmed" "$tmp/stored" | wc -l)
 
 same_conn=yes
 if [ "$intake_end" != "$intake_start" ] || [ "$worker_end" != "$worker_start" ]; then

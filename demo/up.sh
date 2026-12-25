@@ -115,12 +115,12 @@ set -euo pipefail
 rm -rf /run/demo && mkdir -p /run/demo
 cat >/usr/local/bin/start-app <<'SH'
 #!/bin/sh
-pkill -f "demo-app.py intake" 2>/dev/null && sleep 0.5 || true
+pkill -f "^python3 /usr/local/bin/demo-app.py intake" 2>/dev/null && sleep 0.5 || true
 exec setsid -f python3 /usr/local/bin/demo-app.py intake redis >/var/log/intake.log 2>&1 </dev/null
 SH
 cat >/usr/local/bin/start-worker <<'SH'
 #!/bin/sh
-pkill -f "demo-app.py worker" 2>/dev/null && sleep 0.5 || true
+pkill -f "^python3 /usr/local/bin/demo-app.py worker" 2>/dev/null && sleep 0.5 || true
 exec setsid -f python3 /usr/local/bin/demo-app.py worker redis db >/var/log/worker.log 2>&1 </dev/null
 SH
 chmod +x /usr/local/bin/start-app /usr/local/bin/start-worker

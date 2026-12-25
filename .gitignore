@@ -9,3 +9,8 @@
 results/
 *.log
 *.json.tmp
+__pycache__/
+*.pyc
+demo/.demo-env
+demo/fix.sh
+demo/fix.json

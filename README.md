@@ -2,27 +2,44 @@
 
 **Virtax forks a VM. `vx-ramify` branches an entire running multi-VM system — RAM, disks, and open TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
 
+<p align="center">
+  <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.16: live Postgres TX fork, fault injection, zero-prod-pause branching, ddmin fix extraction, and verified live production repair" width="860">
+</p>
+
+<!-- Upload your voiced video to YouTube and drop the link here before submitting -->
+
 - **Zero Tailscale, zero config files, zero app modifications.** Works directly on any running Virtax machines (`--machine`, `--network`, or `--label`) anywhere `vx node list` answers.
-- **Coordinated multi-VM live-memory fork (`fork`) & zero-prod-pause branching (`branch`).**
+- **Coordinated multi-VM live-memory `fork` & zero-prod-pause `branch`.**
 - **Surviving inter-VM TCP connections** across isolated Virtax networks and IP reassignments — even across multi-generation branches (`prod → c1 → c2`).
-- **Closed-loop verified repair (`diff`, `extract-fix`, `apply`):** runs Zeller's delta-debugging (`ddmin`) algorithm on fresh Virtax branches against an external referee, collapsing exploratory agent/human commands into a minimal proven script before touching production.
+- **Closed-loop verified repair (`diff`, `extract-fix`, `apply`):** runs Zeller's delta-debugging (`ddmin`) algorithm on fresh Virtax branches against an external referee, collapsing messy exploratory commands into a minimal proven script before touching production.
 - **Alert-triggered flight recorder (`on-alert`) & MCP server (`mcp`)** for autonomous AI SRE workflows.
 
 ---
 
-## Why `vx-ramify`?
+## The Problem It Solves
 
-When a live system deadlocks with in-flight work sitting only in RAM, Redis, or uncommitted database transactions, restarting it destroys both the data and the evidence.
+When a live system deadlocks with in-flight work sitting only in RAM, Redis, or uncommitted database transactions, restarting it destroys both customer data and the only evidence of why it broke:
 
 ```
 1. DETECT      Alert fires (or operator runs `vx-ramify fork`)
-2. FORK        All VMs pause briefly (~80-300ms) -> CoW Points -> isolated networks
+2. FORK        All VMs pause briefly (~160-190ms) -> CoW Points -> isolated networks
                Open TCP sockets between VMs stay alive across the new Virtax IPs
 3. BRANCH      `vx-ramify branch` forks copies into parallel experiments (0ms prod pause)
 4. VERIFY      External referee checks each candidate copy from outside
-5. EXTRACT     `vx-ramify extract-fix` runs ddmin on fresh branches: 15 agent cmds -> 1 proven cmd
-6. APPLY       `vx-ramify apply --yes` executes the minimal verified fix on the originals
+5. EXTRACT     `vx-ramify extract-fix` runs ddmin on fresh branches: 8 agent cmds -> 1 proven cmd
+6. APPLY       `vx-ramify apply --yes` executes the minimal verified fix on the live originals
 ```
+
+In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` transaction locks `orders` while confirmed orders pile up in `app` RAM and `redis` RAM):
+
+| Copy | Repair tried | Confirmed orders lost | Live TCP intact? | Referee |
+|---|---|---:|---|---|
+| `try-restart-app` | Restart `app` | All `app` RAM buffer | No | **REJECTED** |
+| `try-restart-redis` | Restart `redis` | 361 | No | **REJECTED** |
+| `try-restart-db` | Restart Postgres | 361 (worker socket killed) | No | **REJECTED** |
+| `try-agent` | 7 diagnostic probes + `pg_terminate_backend` | **0** (826 / 826 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
+
+`vx-ramify extract-fix` then branches fresh ephemeral copies from `base` (0 ms pause on prod), runs Zeller's `ddmin`, and collapses the 8 exploratory commands down to the **1 verified command** in 7 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system with **0 lost orders**.
 
 ---
 
@@ -30,7 +47,7 @@ When a live system deadlocks with in-flight work sitting only in RAM, Redis, or 
 
 When Virtax restores a captured Point onto a new isolated network, each VM receives a new IPv4 on `eth0` and Virtax's eBPF anti-spoofing drops packets sourced from the original IP — silently hanging every open socket.
 
-`vx-ramify` keeps those sockets alive without touching the guest applications:
+`vx-ramify` keeps those sockets alive without modifying guest applications:
 
 ```
   Copy VM A (new eth0: 10.64.1.2)                    Copy VM B (new eth0: 10.64.1.3)
@@ -39,7 +56,7 @@ When Virtax restores a captured Point onto a new isolated network, each VM recei
   1. Authoritative old->now IP map fetched from Virtax control plane (guests never trusted)
   2. Probe /proc/net/tcp{,6} on every VM -> strict mutual intersection of open 4-tuples
   3. Phase 1 (incoming, ALL VMs first):
-     - ip addr replace <old>/32 dev lo
+     - ip addr replace <old>/32 dev lo   (and flush stale parent rules/aliases on `branch`)
      - reserve local ports in /proc/sys/net/ipv4/ip_local_reserved_ports
      - relax strict rp_filter=1 -> 2 (loose) so rewritten saddr passes fib_validate_source
      - nft prerouting (-350, notrack): (10.64.1.3 -> 10.64.1.2) => (10.64.0.3 -> 10.64.0.2)
@@ -51,76 +68,81 @@ When Virtax restores a captured Point onto a new isolated network, each VM recei
      original sockets and newly opened copy sockets alive across generations.
 ```
 
-Verified automatically in CI inside real Linux network namespaces (`VX_RAMIFY_TEST_NETNS=1 go test ./internal/fork -run TestKeepConnectionsForReal -v`) across 2 generations of IP moves, strict `rp_filter=1`, 1 MiB transfers, and injected mid-install rollback.
+Verified automatically in CI inside real Linux network namespaces (`VX_RAMIFY_TEST_NETNS=1 go test -v ./internal/fork -run TestKeepConnectionsForReal`) across 2 generations of IP reassignment, strict `rp_filter=1`, 1 MiB transfers, and injected mid-install rollback.
 
 ---
 
-## Quick Start
+## Try It in 2 Minutes (Zero Tailscale, Zero Config)
 
-Requires Go 1.27.5+ and a working `vx` CLI (`vx node list` answers). No config file or Tailscale required.
+Requires Go 1.27.5+, `jq`, and a working `vx` CLI (`vx node list` answers).
 
 ```sh
 git clone https://github.com/wellavelino/vx-ramify
 cd vx-ramify
 go build -o vx-ramify ./cmd/vx-ramify
+sudo install vx-ramify /usr/local/bin/
+
+# Run the complete 5-beat live demo on plain Virtax VMs:
+./demo/up.sh          # Creates 1 network + 3 debian:13 VMs (app, redis, db)
+./demo/run-demo.sh    # Live TX -> fault -> fork+branch -> diff+extract-fix -> apply
+./demo/down.sh        # Tears down all copies, demo VMs, disks, and network
 ```
 
-### 1. Fork any running Virtax machines together
+### Real MCP Server Over Stdio
 
 ```sh
-# By machine name or ID:
-vx-ramify fork base fix1 fix2 --machine app --machine redis --machine db
+./demo/up.sh && ./demo/break.sh
+./demo/mcp-demo.py    # Exercises make_copies, branch_copy, run, check, diff_copy, extract_fix, throw_away
+```
 
-# Or fork every running VM on a Virtax network or label:
+Or wire Claude Code / Cursor directly:
+
+```sh
+source ./demo/.demo-env
+claude mcp add shop -- vx-ramify mcp --network "$NET_ID" --max 4 -- ./demo/check.sh
+```
+
+### Run on Your Own Existing Virtax Machines
+
+```sh
+# Fork any running machines by name/ID, network, or label:
+vx-ramify fork base fix1 fix2 --machine app --machine redis --machine db
 vx-ramify fork base fix1 --network net_0123456789ab
 vx-ramify fork base fix1 --label app=shop
-```
 
-### 2. Branch a copy with ZERO pause on production
-
-```sh
+# Branch a copy with zero pause on production:
 vx-ramify branch base try-a try-b
-```
 
-### 3. Run commands (automatically recorded in the copy's ledger) & diff state
-
-```sh
-vx-ramify exec try-a db -- psql -U postgres -d shop -c "SELECT pg_stat_activity..."
+# Run commands (recorded in ledger), diff runtime state, delta-debug, and apply:
 vx-ramify exec try-a db -- psql -U postgres -d shop -c "SELECT pg_terminate_backend(42)"
 vx-ramify diff base try-a
-```
-
-### 4. Delta-debug the winning repair down to the minimal proven fix & apply
-
-```sh
-# Runs Zeller's ddmin over try-a's ledger on fresh branches from base:
 vx-ramify extract-fix try-a --baseline base --out fix.sh --out-json fix.json -- ./check.sh
+vx-ramify apply --fix-file fix.json          # dry-run preview
+vx-ramify apply --fix-file fix.json --yes    # execute verified fix on originals
 
-# Dry-run first, then apply to the original Virtax VMs:
-vx-ramify apply --fix-file fix.json
-vx-ramify apply --fix-file fix.json --yes
-```
-
-### 5. Autonomous Alert Flight Recorder & MCP Server
-
-```sh
-# Fork automatically on a Prometheus Alertmanager webhook:
+# Alert-triggered flight recorder (Prometheus Alertmanager webhook):
 (umask 077; openssl rand -hex 32 > alert.token)
 vx-ramify on-alert base r1 r2 --network net_0123456789ab --token-file alert.token -- ./triage.sh
-
-# Expose make_copies, branch_copy, run, check, diff_copy, extract_fix, throw_away over MCP:
-vx-ramify mcp --network net_0123456789ab --max 4 -- ./check.sh
 ```
 
 ---
 
-## Empirical Virtax 0.1.16 Benchmarks (Real KVM Hardware)
+## Measured Benchmarks on Real Virtax 0.1.16 Hardware
 
-Measured with the underlying Virtax multi-VM fork + stateless `nftables` engine on GCP `n2-standard-4` / `n2-standard-16` KVM hosts:
+Measured directly with `scripts/bench.py` on a 4-vCPU / 16 GB KVM server (`n2-standard-4`, Virtax `0.1.16`) running the live 3-VM `app + redis + db` stack (3 runs per copy count = 42 live copies):
 
-- **1 / 2 / 4 / 8 copies at once (16 vCPU):** originals paused **0.07–0.09 s** (median), copies ready in **0.52–1.71 s**.
-- **4-machine topology (`app` + `redis` + `worker` + `postgres`):** 11 consecutive runs (30 copies, **27,744 confirmed orders** with hundreds in-flight in Redis RAM) — **0 orders lost** in all normal copies, all 3 inter-VM TCP connections kept in every copy; restarting Redis in a control copy lost 498–500 orders each time.
-- **Large database CoW scaling (`pgbench`, 100 tx/s):** a **5,092 MB** Postgres database copied in **1.4–1.9 s** with **0.17–0.23 s** pause (virtually identical to a 23 MB database) and ~2.8 GB total storage delta across 3 live copies.
+| Operation | Copies at once | Median ready time | Median prod pause | Live TCP kept |
+|---|---:|---:|---:|---|
+| `vx-ramify fork` (gen 1) | 1 | **1.28 s** | **184 ms** | 3 / 3 (all runs) |
+| `vx-ramify fork` (gen 1) | 2 | **2.13 s** | **161 ms** | 3 / 3 in every copy |
+| `vx-ramify fork` (gen 1) | 4 | **4.76 s** | **187 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 1 | **1.51 s** | **0 ms** | 3 / 3 (all runs) |
+| `vx-ramify branch` (gen 2) | 2 | **2.58 s** | **0 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 4 | **5.28 s** | **0 ms** | 3 / 3 in every copy |
+
+- **126 / 126 live inter-VM TCP connections preserved** across all 42 copies with zero warnings.
+- **First cold capture** of fresh VMs took `8.28 s` (run 1, `k=1`); subsequent warm forks took `1.26–1.28 s`.
+- **Virtax 0.1.16 periodic pause spike:** On the 9th capture of the same machines (`k=4, run=3`), `vx machine pause` spiked to `7,125 ms` (reproducible standalone via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh); see [`docs/virtax-pause-issue.md`](docs/virtax-pause-issue.md)).
 
 ---
 
@@ -130,6 +152,7 @@ Measured with the underlying Virtax multi-VM fork + stateless `nftables` engine 
 - **Guest tools:** guests need `ip` (`iproute2`) and `nft` (`nftables`) for live TCP preservation; if absent, `vx-ramify` warns and leaves apps to reconnect cleanly.
 - **App timeouts:** guest timers keep ticking while copies boot; apps with timeouts shorter than copy startup time will reconnect automatically.
 - **Single Virtax cluster:** all machines in one fork must reside on the active `vx` cluster.
+- **Data sensitivity:** copies hold live RAM and disk state (including secrets) from the originals — treat copies with the same access control as production.
 
 ---
 

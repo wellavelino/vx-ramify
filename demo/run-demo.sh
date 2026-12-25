@@ -54,6 +54,7 @@ echo "--- Repair 2: Restart Redis (loses Redis RAM queue) ---"
 
 echo
 echo "--- Repair 3: Restart Postgres (breaks worker's live TCP socket) ---"
+# shellcheck disable=SC2016
 "$RAMIFY" exec try-restart-db db -- bash -lc 'read -r v c _ < <(pg_lsclusters -h); setsid pg_ctlcluster "$v" "$c" restart </dev/null >/dev/null 2>&1'
 ./check.sh try-restart-db || true
 
@@ -67,7 +68,6 @@ echo "--- Repair 4: Agent investigation (7 read-only probes + 1 surgical fix) --
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT relation::regclass, mode, granted, pid FROM pg_locks WHERE relation IS NOT NULL" >/dev/null
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'"
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT count(*) FROM orders" >/dev/null
-./check.sh try-agent
 
 echo
 echo "=================================================================="
@@ -75,6 +75,10 @@ echo "BEAT 4: Diff & Delta-Debugged Verified Fix Extraction (ddmin)"
 echo "=================================================================="
 echo "\$ $RAMIFY diff base try-agent"
 "$RAMIFY" diff base try-agent
+
+echo
+echo "--- Grading repaired copy try-agent ---"
+./check.sh try-agent
 
 echo
 echo "\$ $RAMIFY extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh"

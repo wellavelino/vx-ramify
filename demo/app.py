@@ -62,28 +62,40 @@ def run_intake(redis_host):
     note("intake.started", f"redis {cid}")
     pending = []
     n = 0
+    if os.path.exists(DIR + "confirmed"):
+        with open(DIR + "confirmed") as prev:
+            for line in prev:
+                line = line.strip()
+                if line.isdigit():
+                    n = max(n, int(line))
     try:
-        with open(DIR + "confirmed", "w") as confirmed:
+        with open(DIR + "confirmed", "a") as confirmed:
             while not stopping():
-                n += 1
-                confirmed.write(f"{n}\n")
-                confirmed.flush()
                 qlen = r("LLEN", "queue")
                 if qlen < 120:
+                    n += 1
+                    confirmed.write(f"{n}\n")
+                    confirmed.flush()
                     # Normal flow: flush any buffered RAM orders first, then push n.
                     while pending:
                         r("LPUSH", "queue", pending.pop(0))
                     r("LPUSH", "queue", n)
                     note("intake.buffered", str(len(pending)))
                     time.sleep(0.025)
-                else:
+                elif len(pending) < 120 or qlen < 240:
                     # Backpressure (DB locked & Redis queue full): hold confirmed orders in app RAM!
+                    n += 1
+                    confirmed.write(f"{n}\n")
+                    confirmed.flush()
                     pending.append(n)
-                    # Keep pushing slowly to Redis too so both Redis RAM and app RAM grow.
                     if len(pending) > 120:
                         r("LPUSH", "queue", pending.pop(0))
                     note("intake.buffered", str(len(pending)))
-                    time.sleep(0.03 if len(pending) < 250 else 0.1)
+                    time.sleep(0.03)
+                else:
+                    # Bounded backpressure queue (~120 in app RAM + ~240 in Redis RAM)
+                    # so long-lived baseline copies stay fast to drain in ddmin trials.
+                    time.sleep(0.25)
 
             # Graceful shutdown: flush all in-memory confirmed orders to Redis before exiting.
             while pending:
@@ -107,20 +119,31 @@ def run_worker(redis_host, db_host):
     note("worker.started", f"redis {r('CLIENT', 'ID')} postgres {pid}")
 
     try:
+        batch = 0
         while True:
             item = r("BRPOPLPUSH", "queue", "doing", 1)
             if item is None:
+                if batch > 0:
+                    db.commit()
+                    batch = 0
                 # Only exit after intake has flushed and ended AND queue is empty.
                 if stopping() and os.path.exists(DIR + "intake.ended"):
                     if r("LLEN", "queue") == 0:
                         break
                 continue
             cur.execute("INSERT INTO orders (id) VALUES (%s) ON CONFLICT DO NOTHING", (int(item),))
-            db.commit()
-            r("LREM", "doing", 1, item)
-            if not stopping():
+            if stopping():
+                batch += 1
+                if batch >= 50:
+                    db.commit()
+                    batch = 0
+            else:
+                db.commit()
                 time.sleep(0.01)
+            r("LREM", "doing", 1, item)
 
+        if batch > 0:
+            db.commit()
         cur.execute("SELECT pg_backend_pid()")
         end_pid = cur.fetchone()[0]
         db.commit()
