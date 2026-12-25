@@ -34,12 +34,12 @@ In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` trans
 
 | Copy | Repair tried | Confirmed orders lost | Live TCP intact? | Referee |
 |---|---|---:|---|---|
-| `try-restart-app` | Restart `app` | All `app` RAM buffer | No | **REJECTED** |
+| `try-restart-app` | Restart `app` | 169 | No | **REJECTED** |
 | `try-restart-redis` | Restart `redis` | 361 | No | **REJECTED** |
 | `try-restart-db` | Restart Postgres | 361 (worker socket killed) | No | **REJECTED** |
-| `try-agent` | 7 diagnostic probes + `pg_terminate_backend` | **0** (826 / 826 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
+| `try-agent` | 7 diagnostic probes + `pg_terminate_backend` | **0** (799 / 799 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
 
-`vx-ramify extract-fix` then branches fresh ephemeral copies from `base` (0 ms pause on prod), runs Zeller's `ddmin`, and collapses the 8 exploratory commands down to the **1 verified command** in 7 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system with **0 lost orders**.
+`vx-ramify extract-fix` then branches fresh ephemeral copies from `base` (0 ms pause on prod), runs Zeller's `ddmin`, and collapses the 8 exploratory commands down to the **1 verified command** in 7 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**782 / 782 confirmed orders stored, 0 lost**).
 
 ---
 

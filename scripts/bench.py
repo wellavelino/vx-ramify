@@ -10,7 +10,6 @@ import argparse
 import json
 import statistics
 import subprocess
-import sys
 
 
 def run_cmd(cmd):
@@ -38,23 +37,25 @@ def main():
             out = json.loads(
                 run_cmd([args.ramify, "--json", "fork", *names, "--network", args.network])
             )
-            max_pause = max(out["paused_ms"].values()) if out.get("paused_ms") else 0
-            conns = [c["connections"] for c in out["copies"]]
-            rec = {
-                "copies": k,
-                "run": r,
-                "total_ms": out["timings_ms"]["total"],
-                "max_paused_ms": max_pause,
-                "timings_ms": out["timings_ms"],
-                "kept_conns": conns,
-                "warnings": out.get("warnings", []),
-            }
-            results["fork"].append(rec)
-            print(
-                f"fork   k={k} run={r}: total={rec['total_ms']}ms  paused={max_pause}ms  kept_conns={conns}",
-                flush=True,
-            )
-            run_cmd([args.ramify, "destroy", *names, "--yes"])
+            try:
+                max_pause = max(out["paused_ms"].values()) if out.get("paused_ms") else 0
+                conns = [c["connections"] for c in out["copies"]]
+                rec = {
+                    "copies": k,
+                    "run": r,
+                    "total_ms": out["timings_ms"]["total"],
+                    "max_paused_ms": max_pause,
+                    "timings_ms": out["timings_ms"],
+                    "kept_conns": conns,
+                    "warnings": out.get("warnings", []),
+                }
+                results["fork"].append(rec)
+                print(
+                    f"fork   k={k} run={r}: total={rec['total_ms']}ms  paused={max_pause}ms  kept_conns={conns}",
+                    flush=True,
+                )
+            finally:
+                run_cmd([args.ramify, "destroy", *names, "--yes"])
 
     # Benchmark zero-prod-pause branching from a single base copy.
     run_cmd([args.ramify, "--json", "fork", "bbase", "--network", args.network])

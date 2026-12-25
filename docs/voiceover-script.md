@@ -11,22 +11,22 @@ Record over `demo.cast` (101 s real-time footage — play at ~1.0x or pause brie
 
 ### 0:20–0:55 — Beat 1: Live Postgres Transaction Across Isolated Networks
 > "First, here's the proof that open TCP sockets actually survive IP reassignment.
-> The `app` VM opens a Postgres transaction on `db`, writes an uncommitted order on session `7149`, and pauses halfway.
-> `vx-ramify fork` pauses all three VMs together for about 200 milliseconds, snapshots Virtax Points, boots two completely isolated networks with new IP addresses, and uses a two-phase stateless `nftables` rewrite so every open socket stays alive without triggering a single TCP reset.
-> On that exact same Postgres session `7149`, copy `t1` commits the order, copy `t2` rolls it back, and the original stays untouched."
+> The `app` VM opens a Postgres transaction on `db`, writes an uncommitted order on session `7140`, and pauses halfway.
+> `vx-ramify fork` pauses all three VMs together for about half a second, snapshots Virtax Points, boots two completely isolated networks with new IP addresses, and uses a two-phase stateless `nftables` rewrite so every open socket stays alive without triggering a single TCP reset.
+> On that exact same Postgres session `7140`, copy `t1` commits the order, copy `t2` rolls it back, and the original stays untouched."
 
 ### 0:55–1:35 — Beats 2 & 3: Stuck System + Zero-Prod-Pause Branching
 > "Now here's why this matters in real incidents.
 > We inject a stuck `stock-count` transaction that locks the `orders` table. Confirmed orders immediately pile up in `app`'s RAM and in RAM-only Redis.
-> We fork production **once** into `base` — 1.5 seconds, under half a second of pause — and then use `vx-ramify branch` to spawn four parallel repair experiments from `base` with **zero pause on production**, keeping all live TCP connections intact across generation two.
+> We fork production **once** into `base` — 1.5 seconds, about half a second of pause — and then use `vx-ramify branch` to spawn four parallel repair experiments from `base` in 4.6 seconds with **zero pause on production**, keeping all live TCP connections intact across generation two.
 > Watch the external referee test every naive fix:
-> restarting `app` loses its RAM buffer — **rejected**.
+> restarting `app` loses 169 buffered orders — **rejected**.
 > Restarting Redis loses 361 queued orders — **rejected**.
 > Restarting Postgres kills the worker's live TCP socket — **rejected**.
-> Only the surgical fix — terminating just the blocking `stock-count` backend — drains all 826 orders with zero loss and the exact same TCP sessions."
+> Only the surgical fix — terminating just the blocking `stock-count` backend — drains all 799 orders with zero loss and the exact same TCP sessions."
 
 ### 1:35–2:15 — Beats 4 & 5: Diff, Delta-Debugged Fix Extraction (`ddmin`), & Live Apply
 > "Next, `vx-ramify diff` shows the exact process and connection delta between `base` and the repaired copy.
 > Then `vx-ramify extract-fix` runs Zeller's delta-debugging algorithm over the 8 exploratory commands on fresh ephemeral Virtax branches from `base` — zero pause on prod — and automatically strips out all 7 read-only probes, proving the **1 minimal command** that passes the referee.
-> Finally, `vx-ramify apply --yes` runs that single verified command on the live original database. Production recovers with **826 of 826 orders stored and zero lost**.
+> Finally, `vx-ramify apply --yes` runs that single verified command on the live original database. Production recovers with **782 of 782 orders stored and zero lost**.
 > Everything also runs over MCP (`vx-ramify mcp`) and Prometheus webhooks (`vx-ramify on-alert`). Check out the repo and benchmarks — thanks!"

@@ -47,10 +47,12 @@ create_vm() {
 echo "== 2/4 Booting 3 plain Virtax VMs (app, redis, db) in parallel"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+pids=()
 for role in app redis db; do
   create_vm "$role" >"$tmp/$role" &
+  pids+=($!)
 done
-wait
+for pid in "${pids[@]}"; do wait "$pid"; done
 APP_ID=$(cat "$tmp/app")
 REDIS_ID=$(cat "$tmp/redis")
 DB_ID=$(cat "$tmp/db")
@@ -73,10 +75,10 @@ EOF
 }
 
 echo "== 3/4 Installing Postgres, Redis, and guest tools (iproute2 + nftables) in parallel"
-install_vm "$REDIS_ID" redis-server &
-install_vm "$DB_ID" postgresql python3 python3-psycopg2 &
-install_vm "$APP_ID" python3 python3-psycopg2 postgresql-client redis-tools &
-wait
+install_vm "$REDIS_ID" redis-server & p1=$!
+install_vm "$DB_ID" postgresql python3 python3-psycopg2 & p2=$!
+install_vm "$APP_ID" python3 python3-psycopg2 postgresql-client redis-tools & p3=$!
+for pid in "$p1" "$p2" "$p3"; do wait "$pid"; done
 
 echo "== 4/4 Configuring Redis (RAM-only), Postgres, and live order pipeline"
 vx machine exec "$REDIS_ID" --no-terminal --input -- bash -s <<'EOF'
