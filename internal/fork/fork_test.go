@@ -52,13 +52,9 @@ func (fc *fakeCluster) addMachine(id, name, netID, ip, knownAs string, labels ma
 	m.Name = name
 	m.Phase = virtax.PhaseRunning
 	m.Labels = labels
-	m.Shape.Devices = []struct {
-		Kind    string   `json:"kind"`
-		Name    string   `json:"name"`
-		Network string   `json:"network"`
-		Address string   `json:"address"`
-		Names   []string `json:"names"`
-	}{{Kind: "net", Name: "eth0", Network: netID, Address: ip, Names: []string{knownAs}}}
+	m.Shape.Devices = []virtax.Device{
+		{Kind: "net", Name: "eth0", Network: netID, Address: ip, Names: []string{knownAs}},
+	}
 	fc.machines[id] = m
 }
 
@@ -286,11 +282,11 @@ func TestForkBranchExtractFixAndApplyEndToEnd(t *testing.T) {
 	}
 
 	// 5. Dry-run Apply does not touch m_db; live Apply runs the 1 verified command on m_db!
-	plan, err := m.Apply(context.Background(), ext.Originals, ext.MinimalSteps, false)
+	plan, err := m.Apply(context.Background(), ApplyOptions{Originals: ext.Originals, Steps: ext.MinimalSteps, ApplyNow: false})
 	if err != nil || !plan.DryRun || plan.Applied {
 		t.Fatalf("Apply dry-run: %+v, %v", plan, err)
 	}
-	applied, err := m.Apply(context.Background(), ext.Originals, ext.MinimalSteps, true)
+	applied, err := m.Apply(context.Background(), ApplyOptions{Originals: ext.Originals, Steps: ext.MinimalSteps, ApplyNow: true})
 	if err != nil || !applied.Applied {
 		t.Fatalf("Apply live: %+v, %v", applied, err)
 	}
@@ -399,4 +395,88 @@ func (c cancelAfterMachines) Run(ctx context.Context, cmd run.Cmd) error {
 		c.onList()
 	}
 	return c.base.Run(ctx, cmd)
+}
+
+func TestApplyRefusesFailedStepUnlessAllowed(t *testing.T) {
+	fc := newFakeCluster()
+	m := &Manager{
+		StateDir: t.TempDir(),
+		Client:   &virtax.Client{Runner: fc, Log: io.Discard},
+	}
+	origs := []OriginMachine{{Role: "db", Instance: "m_db", Name: "db"}}
+	steps := []LedgerEntry{{Seq: 1, Role: "db", Argv: []string{"false"}, ExitCode: 1}}
+
+	if _, err := m.Apply(context.Background(), ApplyOptions{Originals: origs, Steps: steps, ApplyNow: false}); err == nil {
+		t.Fatal("expected Apply to refuse failed ledger step by default")
+	}
+	res, err := m.Apply(context.Background(), ApplyOptions{Originals: origs, Steps: steps, ApplyNow: false, AllowFailed: true})
+	if err != nil || !res.DryRun || len(res.Steps) != 1 {
+		t.Fatalf("Apply with AllowFailed: %+v, %v", res, err)
+	}
+}
+
+func TestApplyVerifiesOriginalTargets(t *testing.T) {
+	origs := []OriginMachine{{Role: "db", Instance: "m_db", Name: "db"}}
+	steps := []LedgerEntry{{Seq: 1, Role: "db", Argv: []string{"echo", "ok"}}}
+
+	cases := []struct {
+		name   string
+		mutate func(*fakeCluster)
+	}{
+		{"missing", func(fc *fakeCluster) { delete(fc.machines, "m_db") }},
+		{"stopped", func(fc *fakeCluster) {
+			vm := fc.machines["m_db"]
+			vm.Phase = virtax.PhaseStopped
+			fc.machines["m_db"] = vm
+		}},
+		{"renamed", func(fc *fakeCluster) {
+			vm := fc.machines["m_db"]
+			vm.Name = "other-db"
+			fc.machines["m_db"] = vm
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := newFakeCluster()
+			tc.mutate(fc)
+			m := &Manager{
+				StateDir: t.TempDir(),
+				Client:   &virtax.Client{Runner: fc, Log: io.Discard},
+			}
+			if _, err := m.Apply(context.Background(), ApplyOptions{Originals: origs, Steps: steps, ApplyNow: true}); err == nil {
+				t.Fatalf("expected Apply to refuse %s original VM", tc.name)
+			}
+			if len(fc.execHistory) != 0 {
+				t.Fatalf("expected zero exec calls on refused target, got %v", fc.execHistory)
+			}
+		})
+	}
+}
+
+type stubPreserver struct {
+	calls int
+	kept  int
+}
+
+func (s *stubPreserver) Preserve(_ context.Context, _ virtax.Cluster, _ *Copy, _ []ConnNet) (int, error) {
+	s.calls++
+	return s.kept, nil
+}
+
+func TestCustomConnPreserverHook(t *testing.T) {
+	fc := newFakeCluster()
+	sp := &stubPreserver{kept: 7}
+	m := &Manager{
+		StateDir:  t.TempDir(),
+		Client:    &virtax.Client{Runner: fc, Log: io.Discard},
+		Preserver: sp,
+		Sleep:     func(context.Context, time.Duration) error { return nil },
+	}
+	res, err := m.Fork(context.Background(), ForkSelector{Machines: []string{"app", "db"}}, []string{"c1"})
+	if err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	if sp.calls != 1 || res.Copies[0].Connections != 7 {
+		t.Fatalf("custom Preserver calls=%d connections=%d, want 1 and 7", sp.calls, res.Copies[0].Connections)
+	}
 }

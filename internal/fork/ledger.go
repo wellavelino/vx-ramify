@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wellavelino/vx-ramify/internal/errs"
@@ -44,7 +45,7 @@ awk 'NR>1 && $4=="01" {n++} END {print n+0}' /proc/net/tcp /proc/net/tcp6 2>/dev
 echo "===FILES==="
 SINCE="$1"
 if [ -n "$SINCE" ]; then
-  find /etc /opt /srv /app /var/lib -xdev -maxdepth 4 -type f -newermt "@$SINCE" 2>/dev/null | sort | head -n 50 || true
+  find /etc /opt /srv /app /var/lib -xdev -maxdepth 4 -type f -newermt "@$SINCE" ! -path /etc/hostname ! -path /etc/hosts ! -path /etc/resolv.conf 2>/dev/null | sort | head -n 50 || true
 fi
 `
 
@@ -153,19 +154,24 @@ func (m *Manager) Diff(ctx context.Context, baseCopy, targetCopy string) (*DiffR
 		return nil
 	})
 
-	// Compute target ledger entries after the common prefix with base.
-	common := 0
-	for common < len(base.Ledger) && common < len(target.Ledger) &&
-		base.Ledger[common].Role == target.Ledger[common].Role &&
-		slices.Equal(base.Ledger[common].Argv, target.Ledger[common].Argv) {
-		common++
-	}
 	return &DiffResult{
 		Base:     baseCopy,
 		Target:   targetCopy,
 		Machines: diffs,
-		Ledger:   slices.Clone(target.Ledger[common:]),
+		Ledger:   divergedLedger(base.Ledger, target.Ledger),
 	}, nil
+}
+
+// divergedLedger returns the commands recorded in target after its shared
+// prefix with base.
+func divergedLedger(base, target []LedgerEntry) []LedgerEntry {
+	common := 0
+	for common < len(base) && common < len(target) &&
+		base[common].Role == target[common].Role &&
+		slices.Equal(base[common].Argv, target[common].Argv) {
+		common++
+	}
+	return slices.Clone(target[common:])
 }
 
 func diffStringSets(before, after []string) (added, removed []string) {
@@ -244,13 +250,7 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 	}
 
 	// Only minimize commands executed after diverging from baseline.
-	common := 0
-	for common < len(base.Ledger) && common < len(src.Ledger) &&
-		base.Ledger[common].Role == src.Ledger[common].Role &&
-		slices.Equal(base.Ledger[common].Argv, src.Ledger[common].Argv) {
-		common++
-	}
-	steps := slices.Clone(src.Ledger[common:])
+	steps := divergedLedger(base.Ledger, src.Ledger)
 	if len(steps) == 0 {
 		return nil, errs.Refusedf("copy %q has no commands beyond baseline %q", opts.Copy, baselineName)
 	}
@@ -278,6 +278,7 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 	trials := 0
 	memo := map[string]bool{}
 	prefix := "dd-" + randomHex(4)
+	quiet := m.quietCopy()
 
 	testSubset := func(indices []int) (bool, error) {
 		if ctx.Err() != nil {
@@ -292,15 +293,14 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 		}
 		trials++
 		tmpName := fmt.Sprintf("%s-%d", prefix, trials)
-		m.logf("extract-fix trial %d: testing %d/%d steps on branch %s", trials, len(indices), len(steps), tmpName)
-		res, err := m.Branch(ctx, baselineName, []string{tmpName})
+		res, err := quiet.Branch(ctx, baselineName, []string{tmpName})
 		if err != nil {
 			return false, fmt.Errorf("trial %d branch: %w", trials, err)
 		}
 		defer func() {
 			clean, cancel := virtax.CleanupContext(ctx)
 			defer cancel()
-			if _, derr := m.Destroy(clean, []string{tmpName}); derr != nil {
+			if _, derr := quiet.Destroy(clean, []string{tmpName}); derr != nil {
 				m.logf("warning: failed to clean up extract-fix trial branch %s: %v", tmpName, derr)
 			}
 		}()
@@ -310,12 +310,17 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 				return false, ctx.Err()
 			}
 			st := steps[idx]
-			_ = m.ExecRaw(ctx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
+			_ = quiet.ExecRaw(ctx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
 		}
 		passed, _, cerr := opts.Check(ctx, tmpName, res.TakenAt)
 		if cerr != nil {
 			return false, fmt.Errorf("trial %d check: %w", trials, cerr)
 		}
+		verdict := "FAIL"
+		if passed {
+			verdict = "PASS"
+		}
+		m.logf("extract-fix trial %d: %d/%d steps -> %s", trials, len(indices), len(steps), verdict)
 		memo[key] = passed
 		return passed, nil
 	}
@@ -522,6 +527,49 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+const applyMaxOutput = 1 << 20 // 1 MiB cap per applied step
+
+// boundedOutput captures up to limit bytes safely across concurrent stdout and
+// stderr writes without returning write errors that could SIGPIPE a live command.
+type boundedOutput struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		take := min(rem, len(p))
+		b.buf.Write(p[:take])
+		if take < len(p) {
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *boundedOutput) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	return b.buf.String() + "\n... [output truncated] ..."
+}
+
+// ApplyOptions configures replaying repair steps onto the original Virtax VMs.
+type ApplyOptions struct {
+	Originals   []OriginMachine
+	Steps       []LedgerEntry
+	ApplyNow    bool // false = dry-run plan only; true = execute against originals
+	AllowFailed bool // allow ledger steps whose recorded ExitCode != 0
+}
+
 // ApplyStep describes one step executed (or planned) against an original VM.
 type ApplyStep struct {
 	Seq      int      `json:"seq"`
@@ -539,20 +587,23 @@ type ApplyResult struct {
 	Steps   []ApplyStep `json:"steps"`
 }
 
-// Apply replays steps onto the original Virtax machines recorded in originals.
-// When applyNow is false, it returns the dry-run plan without running anything.
-func (m *Manager) Apply(ctx context.Context, originals []OriginMachine, steps []LedgerEntry, applyNow bool) (*ApplyResult, error) {
-	if len(steps) == 0 {
+// Apply replays steps onto the original Virtax machines recorded in opts.Originals.
+// When opts.ApplyNow is false, it returns the dry-run plan without running anything.
+func (m *Manager) Apply(ctx context.Context, opts ApplyOptions) (*ApplyResult, error) {
+	if len(opts.Steps) == 0 {
 		return nil, errs.Refusedf("no repair steps to apply")
 	}
 	byRole := map[string]OriginMachine{}
-	for _, o := range originals {
+	for _, o := range opts.Originals {
 		byRole[o.Role] = o
 	}
-	plan := make([]ApplyStep, len(steps))
-	for i, st := range steps {
+	plan := make([]ApplyStep, len(opts.Steps))
+	for i, st := range opts.Steps {
 		if len(st.Argv) == 0 {
 			return nil, errs.Refusedf("repair step %d has empty command argv", i+1)
+		}
+		if st.ExitCode != 0 && !opts.AllowFailed {
+			return nil, errs.Refusedf("repair step %d (%s) exited with status %d in the copy; run `vx-ramify extract-fix` or pass --include-failed", i+1, st.Role, st.ExitCode)
 		}
 		orig, ok := byRole[st.Role]
 		if !ok || orig.Instance == "" {
@@ -565,16 +616,42 @@ func (m *Manager) Apply(ctx context.Context, originals []OriginMachine, steps []
 			Argv:     slices.Clone(st.Argv),
 		}
 	}
-	res := &ApplyResult{DryRun: !applyNow, Steps: plan}
-	if !applyNow {
+	res := &ApplyResult{DryRun: !opts.ApplyNow, Steps: plan}
+	if !opts.ApplyNow {
 		return res, nil
+	}
+
+	// Verify every target original VM still exists, is running, and has not changed identity.
+	machines, err := m.Client.Machines(ctx)
+	if err != nil {
+		return nil, errs.Preflightf("verify original Virtax machines before apply: %v", err)
+	}
+	byID := make(map[string]virtax.Machine, len(machines))
+	for _, vm := range machines {
+		byID[vm.ID] = vm
+	}
+	verified := map[string]bool{}
+	for _, st := range res.Steps {
+		if verified[st.Instance] {
+			continue
+		}
+		verified[st.Instance] = true
+		vm, exists := byID[st.Instance]
+		if !exists {
+			return nil, errs.Preflightf("original Virtax machine %s (role %s) no longer exists", st.Instance, st.Role)
+		}
+		if vm.Phase != virtax.PhaseRunning {
+			return nil, errs.Refusedf("original Virtax machine %s (role %s) is %s, not running", st.Instance, st.Role, vm.Phase)
+		}
+		if orig := byRole[st.Role]; orig.Name != "" && vm.Name != orig.Name {
+			return nil, errs.Refusedf("original Virtax machine %s (role %s) is now named %q, expected %q", st.Instance, st.Role, vm.Name, orig.Name)
+		}
 	}
 
 	for i := range res.Steps {
 		st := &res.Steps[i]
-		var out bytes.Buffer
-		c := &virtax.Client{Runner: m.Client.Runner, Log: &out}
-		err := c.Exec(ctx, st.Instance, nil, &out, st.Argv...)
+		out := &boundedOutput{limit: applyMaxOutput}
+		err := m.Client.ExecWithLog(ctx, st.Instance, nil, out, out, st.Argv...)
 		st.Output = out.String()
 		if err != nil {
 			var ee *run.ExitError

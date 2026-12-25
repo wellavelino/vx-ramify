@@ -133,12 +133,12 @@ func (a *app) showCmd() *cobra.Command {
 			fmt.Fprintf(a.stdout, "ready:       %v\n", cp.Ready)
 			fmt.Fprintln(a.stdout, "machines:")
 			for _, m := range cp.Machines {
-				fmt.Fprintf(a.stdout, "  %-12s %s (%s)\n", m.Role, m.Instance, m.Address)
+				fmt.Fprintf(a.stdout, "  %-12s %s (%s)\n", escapeControl(m.Role), escapeControl(m.Instance), escapeControl(m.Address))
 			}
 			if len(cp.Ledger) > 0 {
 				fmt.Fprintln(a.stdout, "ledger:")
 				for _, e := range cp.Ledger {
-					fmt.Fprintf(a.stdout, "  #%d [%s] (exit %d) %s\n", e.Seq, e.Role, e.ExitCode, e.CommandString())
+					fmt.Fprintf(a.stdout, "  #%d [%s] (exit %d) %s\n", e.Seq, escapeControl(e.Role), e.ExitCode, escapeControl(e.CommandString()))
 				}
 			}
 			return nil

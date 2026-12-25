@@ -3,6 +3,7 @@ package fork
 import (
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -60,5 +61,34 @@ func TestRenderFixScriptAndDiffSets(t *testing.T) {
 	added, removed := diffStringSets([]string{"shopdemo serve", "shopdemo stock-count"}, []string{"shopdemo serve", "worker"})
 	if !slices.Equal(added, []string{"worker"}) || !slices.Equal(removed, []string{"shopdemo stock-count"}) {
 		t.Fatalf("diffStringSets: added=%v removed=%v", added, removed)
+	}
+}
+
+func TestDivergedLedgerAndBoundedOutput(t *testing.T) {
+	base := []LedgerEntry{
+		{Seq: 1, Role: "app", Argv: []string{"ps"}},
+		{Seq: 2, Role: "db", Argv: []string{"ls"}},
+	}
+	target := []LedgerEntry{
+		{Seq: 1, Role: "app", Argv: []string{"ps"}},
+		{Seq: 2, Role: "db", Argv: []string{"ls"}},
+		{Seq: 3, Role: "db", Argv: []string{"psql", "-c", "SELECT 1"}},
+	}
+	got := divergedLedger(base, target)
+	if len(got) != 1 || got[0].Seq != 3 {
+		t.Fatalf("divergedLedger = %+v, want only seq 3", got)
+	}
+
+	out := &boundedOutput{limit: 10}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			_, _ = out.Write([]byte("123456"))
+		})
+	}
+	wg.Wait()
+	s := out.String()
+	if !strings.Contains(s, "[output truncated]") || len(s) > 40 {
+		t.Fatalf("boundedOutput = %q", s)
 	}
 }

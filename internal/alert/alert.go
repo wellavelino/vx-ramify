@@ -79,6 +79,9 @@ func ReadToken(path string) (string, error) {
 	if err != nil {
 		return "", errs.Refusedf("--token-file: %v", err)
 	}
+	if !st.Mode().IsRegular() {
+		return "", errs.Refusedf("--token-file %s must be a regular file", path)
+	}
 	if st.Mode().Perm()&0o077 != 0 {
 		return "", errs.Refusedf("--token-file %s is readable by others: run `chmod 600 %s`", path, path)
 	}

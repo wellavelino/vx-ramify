@@ -39,6 +39,15 @@ var ErrNotFound = errors.New("not found")
 
 const exitNotFound = 3
 
+// Device describes one virtual device attached to a Virtax machine.
+type Device struct {
+	Kind    string   `json:"kind"`
+	Name    string   `json:"name"`
+	Network string   `json:"network"`
+	Address string   `json:"address"`
+	Names   []string `json:"names"`
+}
+
 // Machine is a Virtax machine as reported by `vx machine list --json`.
 type Machine struct {
 	ID     string            `json:"id"`
@@ -46,13 +55,7 @@ type Machine struct {
 	Phase  string            `json:"phase"`
 	Labels map[string]string `json:"labels"`
 	Shape  struct {
-		Devices []struct {
-			Kind    string   `json:"kind"`
-			Name    string   `json:"name"`
-			Network string   `json:"network"`
-			Address string   `json:"address"`
-			Names   []string `json:"names"`
-		} `json:"devices"`
+		Devices []Device `json:"devices"`
 	} `json:"shape"`
 }
 
@@ -124,12 +127,47 @@ type CopySpec struct {
 	Network string // copy's isolated network ID
 }
 
+// Cluster abstracts Virtax cluster operations so vx-ramify can target the vx CLI
+// today and swap in a native Virtax HTTP/gRPC SDK or alternative hypervisor
+// backend without changing orchestration, MCP, or CLI layers.
+type Cluster interface {
+	Machines(ctx context.Context) ([]Machine, error)
+	Disks(ctx context.Context) ([]Disk, error)
+	PauseMachine(ctx context.Context, id string) error
+	ResumeMachine(ctx context.Context, id string) error
+	StartCapture(ctx context.Context, id, name string) (string, error)
+	WaitPoint(ctx context.Context, point string) error
+	RemovePoint(ctx context.Context, point string) error
+	BootDisk(ctx context.Context, point string) (string, error)
+	CopyDisk(ctx context.Context, disk, name, tag string) (string, error)
+	RemoveDisk(ctx context.Context, id string) error
+	CreateNetwork(ctx context.Context, name string) (string, error)
+	RemoveNetwork(ctx context.Context, id string) error
+	StartCopy(ctx context.Context, point string, spec CopySpec) (string, error)
+	DeleteMachine(ctx context.Context, id string) error
+	OpenEgress(ctx context.Context, id string) error
+	CloseEgress(ctx context.Context, id string) error
+	Ping(ctx context.Context, id string) error
+	Exec(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, argv ...string) error
+	ExecWithLog(ctx context.Context, id string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error
+	TunnelWithLog(ctx context.Context, id string, port, listen int, log io.Writer) error
+	WithCreateDeadline(by time.Time) Cluster
+}
+
+var _ Cluster = (*Client)(nil)
+
 // Client invokes vx against the active Virtax cluster.
 type Client struct {
 	Runner run.Runner
 	Log    io.Writer
 	// CreateBy caps create/capture commands when set earlier than createTimeout.
 	CreateBy time.Time
+}
+
+// WithCreateDeadline returns a shallow copy of Client whose create/capture calls
+// respect by and silence stderr (used during stop-the-world freeze).
+func (c *Client) WithCreateDeadline(by time.Time) Cluster {
+	return &Client{Runner: c.Runner, CreateBy: by}
 }
 
 func (c *Client) vx(ctx context.Context, stdout io.Writer, args ...string) error {
@@ -331,11 +369,21 @@ func (c *Client) CloseEgress(ctx context.Context, id string) error {
 
 // Tunnel forwards local port listen (0 = ephemeral) to guest port on machine id.
 func (c *Client) Tunnel(ctx context.Context, id string, port, listen int) error {
-	return c.vx(ctx, c.Log, "machine", "tunnel", id, strconv.Itoa(port), "--listen", strconv.Itoa(listen))
+	return c.TunnelWithLog(ctx, id, port, listen, c.Log)
 }
 
-// Exec runs argv inside machine id as root.
+// TunnelWithLog forwards local port listen to guest port, streaming tunnel output to log.
+func (c *Client) TunnelWithLog(ctx context.Context, id string, port, listen int, log io.Writer) error {
+	return (&Client{Runner: c.Runner, Log: log}).vx(ctx, log, "machine", "tunnel", id, strconv.Itoa(port), "--listen", strconv.Itoa(listen))
+}
+
+// Exec runs argv inside machine id as root, writing stderr to c.Log.
 func (c *Client) Exec(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, argv ...string) error {
+	return c.ExecWithLog(ctx, id, stdin, stdout, c.Log, argv...)
+}
+
+// ExecWithLog runs argv inside machine id as root with an explicit stderr writer.
+func (c *Client) ExecWithLog(ctx context.Context, id string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error {
 	args := []string{"machine", "exec", id, "--no-terminal"}
 	if stdin != nil {
 		args = append(args, "--input")
@@ -346,7 +394,7 @@ func (c *Client) Exec(ctx context.Context, id string, stdin io.Reader, stdout io
 		Args:   args,
 		Stdin:  stdin,
 		Stdout: stdout,
-		Stderr: c.Log,
+		Stderr: stderr,
 	})
 	if err = run.MarkGuest(err); err != nil {
 		return fmt.Errorf("vx machine exec in %s: %w", id, err)

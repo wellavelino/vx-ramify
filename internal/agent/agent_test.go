@@ -91,4 +91,10 @@ func TestAgentServerBranchDiffAndExtractFix(t *testing.T) {
 	if len(destroyed) != 2 {
 		t.Fatalf("destroyed = %v", destroyed)
 	}
+
+	// Verify extract_fix enforces the --max budget (needs 1 free slot for trial branches).
+	s.Max = 1 // currently holding a-1, so 0 free slots
+	if _, err := s.extractFix(ctx, extractArgs{Copy: "a-1", Baseline: "a-1"}); err == nil {
+		t.Fatal("expected extract_fix to fail when --max copy budget is full")
+	}
 }

@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	betweenForks = time.Minute
-	defaultRun   = 2 * time.Minute
-	maxRun       = 10 * time.Minute
-	maxRuns      = 16
-	maxOutput    = 20_000
-	cleanupTime  = 5 * time.Minute
+	betweenForks      = time.Minute
+	defaultRun        = 2 * time.Minute
+	maxRun            = 10 * time.Minute
+	extractFixTimeout = 15 * time.Minute
+	maxRuns           = 16
+	maxOutput         = 20_000
+	cleanupTime       = 5 * time.Minute
 )
 
 // Server serves one AI agent session over MCP stdio.
@@ -394,6 +395,21 @@ func (s *Server) extractFix(ctx context.Context, in extractArgs) (*fork.ExtractR
 	if _, err := s.requireOwned(base, false); err != nil {
 		return nil, err
 	}
+	// Reserve 1 slot in the session's --max budget for ddmin's ephemeral trial branch.
+	s.mu.Lock()
+	if len(s.copies)+s.forking+1 > s.Max {
+		have, inflight := len(s.copies), s.forking
+		s.mu.Unlock()
+		return nil, fmt.Errorf("extract_fix needs 1 free copy slot for trial branches (have %d, in-flight %d, max %d); throw away unused copies first", have, inflight, s.Max)
+	}
+	s.forking++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.forking--
+		s.mu.Unlock()
+	}()
+
 	// Honor --serial-check so extract_fix never collides with concurrent check calls.
 	select {
 	case s.checking <- struct{}{}:
@@ -401,7 +417,9 @@ func (s *Server) extractFix(ctx context.Context, in extractArgs) (*fork.ExtractR
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return s.ExtractFix(ctx, in.Copy, base)
+	extCtx, cancel := context.WithTimeout(ctx, extractFixTimeout)
+	defer cancel()
+	return s.ExtractFix(extCtx, in.Copy, base)
 }
 
 func (s *Server) throwAway(ctx context.Context, in copiesArgs) (destroyedOut, error) {

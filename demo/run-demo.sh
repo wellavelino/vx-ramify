@@ -43,13 +43,15 @@ echo "\$ $RAMIFY branch base try-restart-app try-restart-redis try-restart-db tr
 "$RAMIFY" branch base try-restart-app try-restart-redis try-restart-db try-agent
 
 echo
-echo "--- Repair 1: Restart app (loses app RAM buffer) ---"
+echo "--- Repair 1: Restart app (then clear lock — app RAM buffer is still lost) ---"
 "$RAMIFY" exec try-restart-app app -- /usr/local/bin/start-app
+"$RAMIFY" exec try-restart-app db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
 ./check.sh try-restart-app || true
 
 echo
-echo "--- Repair 2: Restart Redis (loses Redis RAM queue) ---"
+echo "--- Repair 2: Restart Redis (then clear lock — Redis RAM queue is still lost) ---"
 "$RAMIFY" exec try-restart-redis redis -- /usr/local/bin/start-redis
+"$RAMIFY" exec try-restart-redis db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
 ./check.sh try-restart-redis || true
 
 echo
@@ -66,7 +68,8 @@ echo "--- Repair 4: Agent investigation (7 read-only probes + 1 surgical fix) --
 "$RAMIFY" exec try-agent redis -- redis-cli client list >/dev/null
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT pid, application_name, state, wait_event FROM pg_stat_activity WHERE datname='shop'" >/dev/null
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT relation::regclass, mode, granted, pid FROM pg_locks WHERE relation IS NOT NULL" >/dev/null
-"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'"
+terminated=$("$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'")
+echo "  pg_terminate_backend(stock-count) -> ${terminated:-none}"
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT count(*) FROM orders" >/dev/null
 
 echo

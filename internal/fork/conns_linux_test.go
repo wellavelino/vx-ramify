@@ -146,12 +146,12 @@ ip netns exec vr-%[1]s sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.et
 	}
 
 	cp := &Copy{}
-	var nets1 []connNet
+	var nets1 []ConnNet
 	for i, id := range ids {
 		cp.Machines = append(cp.Machines, CopyMachine{Role: id, Instance: id})
-		nets1 = append(nets1, connNet{
-			olds: []netip.Addr{netip.AddrFrom4([4]byte{10, 64, 0, byte(i + 2)})},
-			now:  netip.AddrFrom4([4]byte{10, 64, 1, byte(i + 2)}),
+		nets1 = append(nets1, ConnNet{
+			Olds: []netip.Addr{netip.AddrFrom4([4]byte{10, 64, 0, byte(i + 2)})},
+			Now:  netip.AddrFrom4([4]byte{10, 64, 1, byte(i + 2)}),
 		})
 	}
 
@@ -161,16 +161,16 @@ ip netns exec vr-%[1]s sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.et
 		sh(t, fmt.Sprintf("ip -n vr-%[1]s addr replace 10.64.1.%[2]d/24 dev eth0; ip -n vr-%[1]s addr del 10.64.0.%[2]d/24 dev eth0; ip -n vr-%[1]s route replace default via 10.64.1.1", id, i+2))
 	}
 
-	m := &Manager{}
+	p := NFTPreserver{}
 	// First verify atomic undo on partial outgoing failure.
-	if _, err := m.keepConnections(context.Background(), &virtax.Client{Runner: netnsRunner{fail: "db"}}, cp, nets1); err == nil {
+	if _, err := p.Preserve(context.Background(), &virtax.Client{Runner: netnsRunner{fail: "db"}}, cp, nets1); err == nil {
 		t.Fatal("expected injected outgoing failure")
 	}
 
 	// Now succeed on Generation 1 (10.64.0.x -> 10.64.1.x).
-	kept, err := m.keepConnections(context.Background(), &virtax.Client{Runner: netnsRunner{}}, cp, nets1)
+	kept, err := p.Preserve(context.Background(), &virtax.Client{Runner: netnsRunner{}}, cp, nets1)
 	if err != nil {
-		t.Fatalf("gen1 keepConnections: %v", err)
+		t.Fatalf("gen1 Preserve: %v", err)
 	}
 	if kept != len(open) {
 		t.Fatalf("gen1 kept=%d, want %d", kept, len(open))
@@ -189,20 +189,21 @@ ip netns exec vr-%[1]s sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.et
 	open = append(open, gen1Conn)
 
 	sh(t, "ip -n vr-net addr add 10.64.2.1/24 dev br0")
-	var nets2 []connNet
+	var nets2 []ConnNet
 	for i, id := range ids {
 		sh(t, fmt.Sprintf("ip -n vr-%[1]s addr replace 10.64.2.%[2]d/24 dev eth0; ip -n vr-%[1]s addr del 10.64.1.%[2]d/24 dev eth0; ip -n vr-%[1]s route replace default via 10.64.2.1", id, i+2))
-		nets2 = append(nets2, connNet{
-			olds: []netip.Addr{
+		nets2 = append(nets2, ConnNet{
+			Olds: []netip.Addr{
 				netip.AddrFrom4([4]byte{10, 64, 1, byte(i + 2)}),
 				netip.AddrFrom4([4]byte{10, 64, 0, byte(i + 2)}),
 			},
-			now: netip.AddrFrom4([4]byte{10, 64, 2, byte(i + 2)}),
+			Now: netip.AddrFrom4([4]byte{10, 64, 2, byte(i + 2)}),
 		})
 	}
-	kept2, err := m.keepConnections(context.Background(), &virtax.Client{Runner: netnsRunner{}}, cp, nets2)
+	cp.Parent = "gen1"
+	kept2, err := p.Preserve(context.Background(), &virtax.Client{Runner: netnsRunner{}}, cp, nets2)
 	if err != nil {
-		t.Fatalf("gen2 keepConnections: %v", err)
+		t.Fatalf("gen2 Preserve: %v", err)
 	}
 	if kept2 != len(open) {
 		t.Fatalf("gen2 kept=%d, want %d", kept2, len(open))

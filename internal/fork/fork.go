@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"slices"
@@ -15,17 +14,17 @@ import (
 	"time"
 
 	"github.com/wellavelino/vx-ramify/internal/errs"
-	"github.com/wellavelino/vx-ramify/internal/run"
 	"github.com/wellavelino/vx-ramify/internal/virtax"
 )
 
 // Manager orchestrates live multi-VM forks, branches, diffs, and repairs on Virtax.
 type Manager struct {
-	StateDir string
-	Client   *virtax.Client
-	Now      func() time.Time
-	Sleep    func(context.Context, time.Duration) error
-	Logf     func(format string, args ...any)
+	StateDir  string
+	Client    virtax.Cluster
+	Preserver ConnPreserver // defaults to NFTPreserver{} when nil
+	Now       func() time.Time
+	Sleep     func(context.Context, time.Duration) error
+	Logf      func(format string, args ...any)
 }
 
 func (m *Manager) now() time.Time {
@@ -53,6 +52,21 @@ func (m *Manager) logf(format string, args ...any) {
 	if m.Logf != nil {
 		m.Logf(format, args...)
 	}
+}
+
+func (m *Manager) preserver() ConnPreserver {
+	if m.Preserver != nil {
+		return m.Preserver
+	}
+	return NFTPreserver{}
+}
+
+// quietCopy returns a shallow Manager clone with progress logging silenced
+// (used for internal ephemeral ddmin trial branches).
+func (m *Manager) quietCopy() *Manager {
+	cp := *m
+	cp.Logf = nil
+	return &cp
 }
 
 // ForkSelector selects the running Virtax machines to snapshot together.
@@ -149,31 +163,31 @@ func checkCopyNames(roles, names []string) error {
 	return nil
 }
 
+func (m *Manager) resolveSelector(ctx context.Context, sel ForkSelector) (all []virtax.Machine, chosen []virtax.Machine, err error) {
+	all, err = m.Client.Machines(ctx)
+	if err != nil {
+		return nil, nil, errs.Preflightf("list Virtax machines: %v", err)
+	}
+	chosen, err = virtax.SelectMachines(all, sel.Machines, sel.Network, sel.Label)
+	if err != nil {
+		return nil, nil, errs.Refusedf("%v", err)
+	}
+	return all, chosen, nil
+}
+
 // ResolveSelector queries Virtax once and validates that the selector resolves
 // to running machines suitable for forking.
 func (m *Manager) ResolveSelector(ctx context.Context, sel ForkSelector) ([]virtax.Machine, error) {
-	all, err := m.Client.Machines(ctx)
-	if err != nil {
-		return nil, errs.Preflightf("list Virtax machines: %v", err)
-	}
-	chosen, err := virtax.SelectMachines(all, sel.Machines, sel.Network, sel.Label)
-	if err != nil {
-		return nil, errs.Refusedf("%v", err)
-	}
-	return chosen, nil
+	_, chosen, err := m.resolveSelector(ctx, sel)
+	return chosen, err
 }
 
 // Fork snapshots running Virtax machines selected by sel at one coordinated moment
 // and starts one isolated copy per name, preserving open inter-VM TCP connections.
 func (m *Manager) Fork(ctx context.Context, sel ForkSelector, names []string) (*ForkResult, error) {
-	// Single cached cluster read for preflight discovery + leftover check.
-	allMachines, err := m.Client.Machines(ctx)
+	allMachines, chosen, err := m.resolveSelector(ctx, sel)
 	if err != nil {
-		return nil, errs.Preflightf("list Virtax machines: %v", err)
-	}
-	chosen, err := virtax.SelectMachines(allMachines, sel.Machines, sel.Network, sel.Label)
-	if err != nil {
-		return nil, errs.Refusedf("%v", err)
+		return nil, err
 	}
 	sources := make([]sourceVM, len(chosen))
 	for i, vm := range chosen {
@@ -195,13 +209,17 @@ func (m *Manager) Fork(ctx context.Context, sel ForkSelector, names []string) (*
 			},
 		}
 	}
-	return m.forkSources(ctx, "", sources, nil, allMachines, names)
+	return m.forkSources(ctx, "", sources, nil, allMachines, names, nil)
 }
 
 // Branch forks an existing running Copy into one or more child copies with ZERO
 // pause on the production originals. Child copies inherit the parent's Originals
 // mapping (for `apply`) and command Ledger snapshot up to the branch point, and
 // preserve live TCP connections across generations.
+//
+// The parent lock is released immediately after Virtax Points finish capturing
+// (before child VMs finish booting) so concurrent commands and branches off the
+// parent copy are only serialized for the brief snapshot window.
 func (m *Manager) Branch(ctx context.Context, fromCopy string, names []string) (*ForkResult, error) {
 	if slices.Contains(names, fromCopy) {
 		return nil, errs.Refusedf("branch target name cannot be the parent copy %q", fromCopy)
@@ -210,7 +228,9 @@ func (m *Manager) Branch(ctx context.Context, fromCopy string, names []string) (
 	if err != nil {
 		return nil, err
 	}
-	defer unlockParent()
+	var releaseOnce sync.Once
+	releaseParent := func() { releaseOnce.Do(unlockParent) }
+	defer releaseParent()
 
 	parent, err := m.Show(fromCopy)
 	if err != nil {
@@ -248,10 +268,10 @@ func (m *Manager) Branch(ctx context.Context, fromCopy string, names []string) (
 			origin:   origin,
 		}
 	}
-	return m.forkSources(ctx, fromCopy, sources, slices.Clone(parent.Ledger), allMachines, names)
+	return m.forkSources(ctx, fromCopy, sources, slices.Clone(parent.Ledger), allMachines, names, releaseParent)
 }
 
-func (m *Manager) forkSources(ctx context.Context, parentName string, sources []sourceVM, inheritedLedger []LedgerEntry, existingMachines []virtax.Machine, names []string) (out *ForkResult, err error) {
+func (m *Manager) forkSources(ctx context.Context, parentName string, sources []sourceVM, inheritedLedger []LedgerEntry, existingMachines []virtax.Machine, names []string, onCaptured func()) (out *ForkResult, err error) {
 	start := m.now()
 	roles := make([]string, len(sources))
 	originals := make([]OriginMachine, len(sources))
@@ -265,7 +285,6 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 		return nil, err
 	}
 
-	// Lock every target copy name and ensure none already exists.
 	copies := make([]*Copy, len(names))
 	for i, name := range names {
 		unlock, lerr := m.lockCopy(name)
@@ -296,7 +315,6 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 		copies[i] = cp
 	}
 
-	// Single cached Disks() check + existingMachines check for any leftover Virtax resources.
 	existingDisks, err := m.Client.Disks(ctx)
 	if err != nil {
 		return nil, errs.Preflightf("list Virtax disks: %v", err)
@@ -320,7 +338,6 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 	}
 	timed("preflight")
 
-	// Roll back all partially created copies on error.
 	defer func() {
 		if err == nil {
 			return
@@ -374,7 +391,7 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 		return nil, err
 	}
 
-	// 3. Wait for points and resolve boot disks in parallel (originals are already running again).
+	// 3. Wait for points and resolve boot disks in parallel (source VMs are already running again).
 	m.logf("%s resumed; waiting for Virtax points", strings.Join(roles, ", "))
 	boots := make([]string, len(points))
 	if err = inParallel(len(points), func(i int) error {
@@ -389,11 +406,15 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 	}
 	timed("save")
 
-	// 4. Per-copy pipelined start + waitAgent + keepConnections!
-	// Each copy starts its own machines and IMMEDIATELY preserves its live TCP
-	// connections as soon as its own VMs answer — never blocked by slower sibling copies.
+	// Parent VMs are no longer touched after their Points are ready.
+	if onCaptured != nil {
+		onCaptured()
+	}
+
+	// 4. Per-copy pipelined start + waitAgent + ConnPreserver!
 	m.logf("starting %s on isolated networks (per-copy pipelined)", strings.Join(names, ", "))
 	kerrs := make([]error, len(copies))
+	preserver := m.preserver()
 	if err = inParallel(len(copies), func(ci int) error {
 		cp := copies[ci]
 		var mu sync.Mutex
@@ -431,7 +452,6 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 			return err
 		}
 
-		// Copy ci's VMs are all answering: fetch their IPs and restore TCP sockets right now.
 		list, lerr := m.Client.Machines(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -446,9 +466,9 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 			return nil
 		}
 		for k := range cp.Machines {
-			cp.Machines[k].Address = nets[k].now.String()
+			cp.Machines[k].Address = nets[k].Now.String()
 		}
-		cp.Connections, kerrs[ci] = m.keepConnections(ctx, m.Client, cp, nets)
+		cp.Connections, kerrs[ci] = preserver.Preserve(ctx, m.Client, cp, nets)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -524,11 +544,10 @@ func (m *Manager) freeze(ctx context.Context, sources []sourceVM, res *ForkResul
 		return points, err
 	}
 	by := time.Now().Add(freezeTimeout)
-	c := &virtax.Client{Runner: m.Client.Runner, CreateBy: by}
+	c := m.Client.WithCreateDeadline(by)
 	began := m.now()
 	res.TakenAt = began.UTC()
 
-	// Respect caller cancellation during pause/capture AND enforce freezeTimeout.
 	work, cancel := context.WithDeadline(ctx, by)
 	defer cancel()
 
@@ -539,7 +558,6 @@ func (m *Manager) freeze(ctx context.Context, sources []sourceVM, res *ForkResul
 		}
 		return nil
 	})
-	// Critical fix: never start captures if ctx was canceled while pausing!
 	if err == nil && ctx.Err() == nil {
 		suffix := randomHex(4)
 		err = inParallel(len(sources), func(i int) error {
@@ -565,7 +583,7 @@ func (m *Manager) freeze(ctx context.Context, sources []sourceVM, res *ForkResul
 	return points, errors.Join(err, rerr, ctx.Err())
 }
 
-func (m *Manager) resume(ctx context.Context, c *virtax.Client, s sourceVM) error {
+func (m *Manager) resume(ctx context.Context, c virtax.Cluster, s sourceVM) error {
 	clean, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
 	var err error
@@ -601,222 +619,6 @@ func (m *Manager) waitAgent(ctx context.Context, id string) error {
 			return err
 		}
 	}
-}
-
-// Destroy removes one or more copies (their machines, boot disks, temporary
-// points, and isolated networks) without touching the original machines.
-func (m *Manager) Destroy(ctx context.Context, names []string) (*DestroyResult, error) {
-	res := &DestroyResult{Destroyed: []string{}}
-	if len(names) == 0 || repeated(names) != "" {
-		return res, errs.Refusedf("specify one or more distinct copy names to destroy")
-	}
-	copies := make([]*Copy, len(names))
-	for i, name := range names {
-		unlock, err := m.lockCopy(name)
-		if err != nil {
-			return res, err
-		}
-		defer unlock()
-		cp, err := m.Show(name)
-		if err != nil {
-			return res, err
-		}
-		copies[i] = cp
-	}
-	derrs := make([]error, len(copies))
-	_ = inParallel(len(copies), func(i int) error {
-		derrs[i] = m.destroyCopy(ctx, copies[i])
-		return nil
-	})
-	var all []error
-	for i, cp := range copies {
-		if derrs[i] != nil {
-			all = append(all, fmt.Errorf("destroy %s: %w", cp.Name, derrs[i]))
-		} else {
-			res.Destroyed = append(res.Destroyed, cp.Name)
-		}
-	}
-	return res, errors.Join(all...)
-}
-
-func (m *Manager) destroyCopy(ctx context.Context, cp *Copy) error {
-	list, err := m.Client.Machines(ctx)
-	if err != nil {
-		return err
-	}
-	byID := map[string]virtax.Machine{}
-	for _, vm := range list {
-		byID[vm.ID] = vm
-	}
-
-	var all []error
-	merrs := make([]error, len(cp.Machines))
-	_ = inParallel(len(cp.Machines), func(i int) error {
-		cm := cp.Machines[i]
-		if cm.Instance == "" {
-			return nil
-		}
-		vm, exists := byID[cm.Instance]
-		if !exists {
-			return nil
-		}
-		wantTag := cp.MachineTag(cm.Role)
-		if vm.CopyTag() != wantTag {
-			merrs[i] = fmt.Errorf("refusing to delete machine %s: label %s=%q, want %q", cm.Instance, virtax.CopyLabel, vm.CopyTag(), wantTag)
-			return nil
-		}
-		merrs[i] = m.Client.DeleteMachine(ctx, cm.Instance)
-		return nil
-	})
-	all = append(all, merrs...)
-
-	// Clean up any orphaned boot disks tagged for this copy.
-	disks, derr := m.Client.Disks(ctx)
-	if derr != nil {
-		all = append(all, fmt.Errorf("list disks for cleanup: %w", derr))
-	} else {
-		wantTags := map[string]bool{}
-		for _, cm := range cp.Machines {
-			wantTags[cp.MachineTag(cm.Role)] = true
-		}
-		for _, d := range disks {
-			if wantTags[d.CopyTag()] {
-				all = append(all, m.Client.RemoveDisk(ctx, d.ID))
-			}
-		}
-	}
-
-	if len(cp.Points) > 0 {
-		perrs := make([]error, len(cp.Points))
-		_ = inParallel(len(cp.Points), func(i int) error {
-			perrs[i] = m.Client.RemovePoint(ctx, cp.Points[i])
-			return nil
-		})
-		all = append(all, perrs...)
-	}
-
-	if cp.Network != "" && errors.Join(all...) == nil {
-		all = append(all, m.Client.RemoveNetwork(ctx, cp.Network))
-	}
-
-	if err := errors.Join(all...); err != nil {
-		return err
-	}
-	if err := os.Remove(m.copyPath(cp.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func (m *Manager) copyMachine(copyName, role string) (*Copy, CopyMachine, error) {
-	cp, err := m.Show(copyName)
-	if err != nil {
-		return nil, CopyMachine{}, err
-	}
-	if !cp.Ready {
-		return nil, CopyMachine{}, errs.Refusedf("copy %q is not ready", copyName)
-	}
-	for _, cm := range cp.Machines {
-		if cm.Role == role {
-			return cp, cm, nil
-		}
-	}
-	return nil, CopyMachine{}, errs.Refusedf("copy %q has no machine %q", copyName, role)
-}
-
-// Exec runs argv as root inside role's VM in copyName and appends the command
-// to the copy's Ledger (for diff, extract-fix, and apply).
-func (m *Manager) Exec(ctx context.Context, copyName, role string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error {
-	return m.exec(ctx, copyName, role, true, stdin, stdout, stderr, argv...)
-}
-
-// ExecRaw runs argv inside role's VM without recording it in the copy's Ledger
-// (used for internal read-only probes such as diff).
-func (m *Manager) ExecRaw(ctx context.Context, copyName, role string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error {
-	return m.exec(ctx, copyName, role, false, stdin, stdout, stderr, argv...)
-}
-
-func (m *Manager) exec(ctx context.Context, copyName, role string, record bool, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error {
-	_, cm, err := m.copyMachine(copyName, role)
-	if err != nil {
-		return err
-	}
-	started := m.now()
-	c := &virtax.Client{Runner: m.Client.Runner, Log: stderr}
-	err = c.Exec(ctx, cm.Instance, stdin, stdout, argv...)
-	if record {
-		code := 0
-		var ee *run.ExitError
-		if errors.As(err, &ee) {
-			code = ee.Code
-		} else if err != nil {
-			code = 1
-		}
-		if lerr := m.appendLedger(ctx, copyName, LedgerEntry{
-			Timestamp:  started.UTC(),
-			Role:       role,
-			Argv:       slices.Clone(argv),
-			ExitCode:   code,
-			DurationMs: m.now().Sub(started).Milliseconds(),
-		}); lerr != nil {
-			m.logf("warning: failed to record ledger entry for %s: %v", copyName, lerr)
-		}
-	}
-	return err
-}
-
-func (m *Manager) appendLedger(ctx context.Context, copyName string, entry LedgerEntry) error {
-	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	unlock, err := m.lockCopyWait(lockCtx, copyName)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cp, err := m.readCopy(copyName)
-	if err != nil {
-		return err
-	}
-	entry.Seq = len(cp.Ledger) + 1
-	cp.Ledger = append(cp.Ledger, entry)
-	return m.writeCopy(cp)
-}
-
-// Tunnel forwards local port listen (0 = ephemeral) to port on role's VM in copyName.
-func (m *Manager) Tunnel(ctx context.Context, copyName, role string, port, listen int, log io.Writer) error {
-	_, cm, err := m.copyMachine(copyName, role)
-	if err != nil {
-		return err
-	}
-	return (&virtax.Client{Runner: m.Client.Runner, Log: log}).Tunnel(ctx, cm.Instance, port, listen)
-}
-
-// OpenEgress enables outbound internet access on every VM of copyName.
-// Unlike Province, vx-ramify VMs carry no Tailscale login so opening egress
-// requires no identity scrub — callers are still warned that queued outbound
-// jobs in the copy can reach real external endpoints.
-func (m *Manager) OpenEgress(ctx context.Context, copyName string) error {
-	unlock, err := m.lockCopy(copyName)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cp, err := m.Show(copyName)
-	if err != nil {
-		return err
-	}
-	if !cp.Ready {
-		return errs.Refusedf("copy %q is not ready", copyName)
-	}
-	if err := inParallel(len(cp.Machines), func(i int) error {
-		return m.Client.OpenEgress(ctx, cp.Machines[i].Instance)
-	}); err != nil {
-		return err
-	}
-	for i := range cp.Machines {
-		cp.Machines[i].Internet = true
-	}
-	return m.writeCopy(cp)
 }
 
 func addrString(a netip.Addr) string {

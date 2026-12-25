@@ -17,47 +17,19 @@ type fakeRunner struct {
 
 func (f fakeRunner) Run(ctx context.Context, c run.Cmd) error { return f.fn(ctx, c) }
 
+func makeTestMachine(id, name, phase, netID, ip, alias string, labels map[string]string) Machine {
+	m := Machine{ID: id, Name: name, Phase: phase, Labels: labels}
+	if netID != "" {
+		m.Shape.Devices = []Device{{Kind: "net", Name: "eth0", Network: netID, Address: ip, Names: []string{alias}}}
+	}
+	return m
+}
+
 func TestSelectMachines(t *testing.T) {
 	all := []Machine{
-		{
-			ID: "m_1", Name: "app", Phase: PhaseRunning,
-			Labels: map[string]string{"stack": "shop"},
-			Shape: struct {
-				Devices []struct {
-					Kind    string   `json:"kind"`
-					Name    string   `json:"name"`
-					Network string   `json:"network"`
-					Address string   `json:"address"`
-					Names   []string `json:"names"`
-				} `json:"devices"`
-			}{Devices: []struct {
-				Kind    string   `json:"kind"`
-				Name    string   `json:"name"`
-				Network string   `json:"network"`
-				Address string   `json:"address"`
-				Names   []string `json:"names"`
-			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.2", Names: []string{"app"}}}},
-		},
-		{
-			ID: "m_2", Name: "db", Phase: PhaseRunning,
-			Labels: map[string]string{"stack": "shop"},
-			Shape: struct {
-				Devices []struct {
-					Kind    string   `json:"kind"`
-					Name    string   `json:"name"`
-					Network string   `json:"network"`
-					Address string   `json:"address"`
-					Names   []string `json:"names"`
-				} `json:"devices"`
-			}{Devices: []struct {
-				Kind    string   `json:"kind"`
-				Name    string   `json:"name"`
-				Network string   `json:"network"`
-				Address string   `json:"address"`
-				Names   []string `json:"names"`
-			}{{Kind: "net", Name: "eth0", Network: "net_1", Address: "10.64.0.3", Names: []string{"db"}}}},
-		},
-		{ID: "m_3", Name: "old", Phase: PhaseStopped, Labels: map[string]string{"stack": "shop"}},
+		makeTestMachine("m_1", "app", PhaseRunning, "net_1", "10.64.0.2", "app", map[string]string{"stack": "shop"}),
+		makeTestMachine("m_2", "db", PhaseRunning, "net_1", "10.64.0.3", "db", map[string]string{"stack": "shop"}),
+		makeTestMachine("m_3", "old", PhaseStopped, "", "", "", map[string]string{"stack": "shop"}),
 	}
 
 	got, err := SelectMachines(all, []string{"app", "m_2"}, "", "")

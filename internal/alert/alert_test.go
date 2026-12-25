@@ -33,6 +33,9 @@ func TestCheckAddressAndReadToken(t *testing.T) {
 	if err != nil || len(tok) != 32 {
 		t.Fatalf("ReadToken = %q, %v", tok, err)
 	}
+	if _, err := ReadToken(t.TempDir()); err == nil {
+		t.Fatal("directory token-file should be refused")
+	}
 }
 
 func TestAlertServerLifecycle(t *testing.T) {

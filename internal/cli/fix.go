@@ -31,21 +31,27 @@ func (a *app) diffCmd() *cobra.Command {
 			}
 			fmt.Fprintf(a.stdout, "diff %s -> %s\n", res.Base, res.Target)
 			for _, md := range res.Machines {
-				fmt.Fprintf(a.stdout, "\n[%s] open TCP: %d -> %d\n", md.Role, md.BaseConns, md.TargetConns)
+				fmt.Fprintf(a.stdout, "\n[%s] open TCP: %d -> %d\n", escapeControl(md.Role), md.BaseConns, md.TargetConns)
+				if md.ProbeErrorBase != "" {
+					fmt.Fprintf(a.stdout, "  ! base probe error: %s\n", escapeControl(md.ProbeErrorBase))
+				}
+				if md.ProbeErrorTgt != "" {
+					fmt.Fprintf(a.stdout, "  ! target probe error: %s\n", escapeControl(md.ProbeErrorTgt))
+				}
 				for _, p := range md.StoppedProcs {
-					fmt.Fprintf(a.stdout, "  - proc: %s\n", p)
+					fmt.Fprintf(a.stdout, "  - proc: %s\n", escapeControl(p))
 				}
 				for _, p := range md.StartedProcs {
-					fmt.Fprintf(a.stdout, "  + proc: %s\n", p)
+					fmt.Fprintf(a.stdout, "  + proc: %s\n", escapeControl(p))
 				}
 				for _, f := range md.ModifiedFiles {
-					fmt.Fprintf(a.stdout, "  ~ file: %s\n", f)
+					fmt.Fprintf(a.stdout, "  ~ file: %s\n", escapeControl(f))
 				}
 			}
 			if len(res.Ledger) > 0 {
 				fmt.Fprintf(a.stdout, "\ncommands run in %s (%d):\n", res.Target, len(res.Ledger))
 				for _, st := range res.Ledger {
-					fmt.Fprintf(a.stdout, "  #%d [%s] (exit %d) %s\n", st.Seq, st.Role, st.ExitCode, st.CommandString())
+					fmt.Fprintf(a.stdout, "  #%d [%s] (exit %d) %s\n", st.Seq, escapeControl(st.Role), st.ExitCode, escapeControl(st.CommandString()))
 				}
 			}
 			return nil
@@ -109,7 +115,7 @@ on production) and testing candidate subsets with the external referee after --.
 			fmt.Fprintf(a.stdout, "extracted minimal fix from %s (baseline %s): %d -> %d step(s) in %d trials\n",
 				res.SourceCopy, res.Baseline, res.OriginalSteps, len(res.MinimalSteps), res.Trials)
 			for i, st := range res.MinimalSteps {
-				fmt.Fprintf(a.stdout, "  %d. [%s] %s\n", i+1, st.Role, st.CommandString())
+				fmt.Fprintf(a.stdout, "  %d. [%s] %s\n", i+1, escapeControl(st.Role), escapeControl(st.CommandString()))
 			}
 			if scriptOut != "" {
 				fmt.Fprintf(a.stdout, "wrote verified script to %s\n", scriptOut)
@@ -126,8 +132,9 @@ on production) and testing candidate subsets with the external referee after --.
 
 func (a *app) applyCmd() *cobra.Command {
 	var (
-		fixFile string
-		yes     bool
+		fixFile       string
+		yes           bool
+		includeFailed bool
 	)
 	cmd := &cobra.Command{
 		Use:   "apply [<copy>] [--fix-file <extract.json>] [--yes]",
@@ -164,7 +171,12 @@ func (a *app) applyCmd() *cobra.Command {
 				return errs.Refusedf("specify <copy> or --fix-file <extract.json>")
 			}
 
-			res, err := a.manager().Apply(cmd.Context(), originals, steps, yes)
+			res, err := a.manager().Apply(cmd.Context(), fork.ApplyOptions{
+				Originals:   originals,
+				Steps:       steps,
+				ApplyNow:    yes,
+				AllowFailed: includeFailed || fixFile != "",
+			})
 			if err != nil {
 				return err
 			}
@@ -177,9 +189,9 @@ func (a *app) applyCmd() *cobra.Command {
 				fmt.Fprintln(a.stdout, "applied to original Virtax machines:")
 			}
 			for _, st := range res.Steps {
-				fmt.Fprintf(a.stdout, "  %d. [%s -> %s] %s\n", st.Seq, st.Role, st.Instance, strings.Join(st.Argv, " "))
+				fmt.Fprintf(a.stdout, "  %d. [%s -> %s] %s\n", st.Seq, escapeControl(st.Role), escapeControl(st.Instance), escapeControl(strings.Join(st.Argv, " ")))
 				if out := strings.TrimSpace(st.Output); out != "" {
-					fmt.Fprintf(a.stdout, "     output: %s\n", out)
+					fmt.Fprintf(a.stdout, "     output: %s\n", escapeControl(out))
 				}
 			}
 			return nil
@@ -187,5 +199,6 @@ func (a *app) applyCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&fixFile, "fix-file", "", "Path to JSON output from `vx-ramify extract-fix --out-json`")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Actually execute the commands against the original Virtax machines")
+	cmd.Flags().BoolVar(&includeFailed, "include-failed", false, "Include ledger commands that exited non-zero when applying directly from a copy")
 	return cmd
 }

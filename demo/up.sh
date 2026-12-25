@@ -37,10 +37,15 @@ create_vm() {
     --net "eth0=$NET_ID" \
     --known-as "eth0=$role" \
     --json -- /bin/sleep infinity | jq -er .id)
+  local ready=0
   for _ in $(seq 60); do
-    vx machine exec "$vm_id" --no-terminal -- true >/dev/null 2>&1 && break
+    if vx machine exec "$vm_id" --no-terminal -- true >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
     sleep 0.5
   done
+  [ "$ready" -eq 1 ] || die "VM $role ($vm_id) guest agent did not become ready"
   echo "$vm_id"
 }
 

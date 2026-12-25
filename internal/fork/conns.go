@@ -21,24 +21,11 @@ import (
 //
 // When Virtax boots a forked/branched VM onto a new isolated network, eth0 gets
 // a new IPv4 and Virtax's eBPF anti-spoofing drops packets sourced from the old
-// IP. keepConnections preserves open inter-VM TCP sockets without modifying the
-// guest applications:
-//
-//  1. Pulls authoritative old -> now IPs from Virtax (never trusting guests).
-//  2. Probes /proc/net/tcp{,6} in every VM and computes the strict mutual
-//     intersection of open sockets across peers (including multi-generation
-//     historical aliases when branching a copy).
-//  3. Phase 1 (incoming, all VMs): aliases old IPs onto lo, reserves local
-//     ephemeral ports in ip_local_reserved_ports, relaxes strict rp_filter, and
-//     installs prerouting (-350, notrack) rules rewriting (peer.now, self.now)
-//     to (peer.sock, self.sock).
-//  4. Phase 2 (outgoing, all VMs — strictly after Phase 1 completes everywhere):
-//     installs output (-350, notrack) + postrouting (300) rules rewriting
-//     (self.sock, peer.sock) to (self.now, peer.now).
-//
-// Because Phase 1 finishes everywhere before Phase 2 starts anywhere, no peer
-// emits a TCP RST for an untranslated packet. On partial failure, undo() strips
-// all rules and restores sysctls cleanly.
+// IP. ConnPreserver keeps open inter-VM TCP sockets alive without modifying
+// guest applications. The default NFTPreserver uses a two-phase stateless
+// nftables notrack rewrite; alternative implementations (such as CO-RE eBPF tc
+// or a no-op if Virtax adds native static-IP cloning) can be plugged into
+// Manager.Preserver.
 
 const (
 	// maxKept caps total kept sockets per copy.
@@ -64,29 +51,38 @@ cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
 true
 `
 
+// ConnNet describes one VM's known socket IPv4s (current + historical aliases
+// across branch generations) and its newly assigned IPv4 in this copy.
+type ConnNet struct {
+	Olds []netip.Addr // authoritative IPs sockets inside the source VM may hold
+	Now  netip.Addr   // authoritative new eth0 IPv4 in the copy
+}
+
+// ConnPreserver preserves live inter-VM connections inside a newly started Copy
+// after Virtax assigns new IP addresses.
+type ConnPreserver interface {
+	Preserve(ctx context.Context, c virtax.Cluster, cp *Copy, nets []ConnNet) (int, error)
+}
+
+// NFTPreserver implements ConnPreserver via two-phase stateless nftables rules
+// (incoming prerouting everywhere before outgoing output+postrouting anywhere).
+type NFTPreserver struct{}
+
 type conn struct{ self, peer netip.AddrPort }
 
-// peerAddrPair maps a socket's (selfSockIP, peerSockIP) to wire IPs (selfNow, peerNow).
 type addrPair struct {
 	selfSock netip.Addr
 	peerSock netip.Addr
 	peerNow  netip.Addr
 }
 
-// connNet describes one VM's known socket IPv4s (current + historical aliases
-// across branch generations) and its newly assigned IPv4 in this copy.
-type connNet struct {
-	olds []netip.Addr // authoritative IPs sockets inside the source VM may hold
-	now  netip.Addr   // authoritative new eth0 IPv4 in the copy
-}
-
 // connNets resolves authoritative old/new IPv4s from Virtax's machine list.
-func connNets(list []virtax.Machine, srcAddrs [][]netip.Addr, c *Copy) ([]connNet, error) {
+func connNets(list []virtax.Machine, srcAddrs [][]netip.Addr, c *Copy) ([]ConnNet, error) {
 	at := map[string]netip.Addr{}
 	for _, v := range list {
 		at[v.ID] = v.Address()
 	}
-	nets := make([]connNet, len(c.Machines))
+	nets := make([]ConnNet, len(c.Machines))
 	for i, cm := range c.Machines {
 		now := at[cm.Instance]
 		if !now.Is4() {
@@ -101,7 +97,7 @@ func connNets(list []virtax.Machine, srcAddrs [][]netip.Addr, c *Copy) ([]connNe
 		if len(olds) == 0 {
 			return nil, fmt.Errorf("virtax reports no source IPv4 address for machine %s", cm.Role)
 		}
-		nets[i] = connNet{olds: olds, now: now}
+		nets[i] = ConnNet{Olds: olds, Now: now}
 	}
 	return nets, nil
 }
@@ -168,18 +164,17 @@ type connPlan struct {
 	rpAll    string
 	rpEth0   string
 	loAddrs  map[netip.Addr]bool
-	staleLo  []netip.Addr // inherited lo aliases from parent generation no longer needed
+	staleLo  []netip.Addr
 	ports    map[uint16]bool
 	groups   map[addrPair][]conn
 }
 
 // planConns computes the mutual intersection of open inter-VM sockets and
 // validates safety invariants (tools present, no IP collision, port bitmap size).
-func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reason string) {
-	// Map every known old IP to its owning machine index, ensuring no ambiguity.
+func planConns(nets []ConnNet, ends []connEnd) (plans []connPlan, kept int, reason string) {
 	owner := map[netip.Addr]int{}
 	for i, n := range nets {
-		for _, old := range n.olds {
+		for _, old := range n.Olds {
 			if prev, dup := owner[old]; dup && prev != i {
 				return nil, 0, fmt.Sprintf("duplicate source address %s across machines", old)
 			}
@@ -187,7 +182,6 @@ func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reas
 		}
 	}
 
-	// Build per-machine set of valid sockets whose local IP belongs to machine i.
 	has := make([]map[conn]bool, len(ends))
 	for i, e := range ends {
 		has[i] = map[conn]bool{}
@@ -198,16 +192,15 @@ func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reas
 		}
 	}
 
-	// Map new wire IPs to detect cross-machine collision if an old IP were placed on lo.
 	newOwner := map[netip.Addr]int{}
 	for i, n := range nets {
-		newOwner[n.now] = i
+		newOwner[n.Now] = i
 	}
 
 	plans = make([]connPlan, len(ends))
 	for i := range ends {
 		p := connPlan{
-			now:      nets[i].now,
+			now:      nets[i].Now,
 			reserved: ends[i].reserved,
 			rpAll:    ends[i].rpAll,
 			rpEth0:   ends[i].rpEth0,
@@ -230,11 +223,11 @@ func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reas
 			}
 			if k != i {
 				p.ports[c.self.Port()] = true
-				pair := addrPair{selfSock: c.self.Addr(), peerSock: c.peer.Addr(), peerNow: nets[k].now}
+				pair := addrPair{selfSock: c.self.Addr(), peerSock: c.peer.Addr(), peerNow: nets[k].Now}
 				p.groups[pair] = append(p.groups[pair], c)
 			}
 		}
-		for _, old := range nets[i].olds {
+		for _, old := range nets[i].Olds {
 			if old != p.now && !p.loAddrs[old] {
 				p.staleLo = append(p.staleLo, old)
 			}
@@ -286,15 +279,15 @@ func (p connPlan) sortedGroups() []addrPair {
 	})
 }
 
-// flushInheritedScript removes any inherited parent nftables table and old lo
-// aliases inside a branched child copy when no connections are kept on that VM.
-func flushInheritedScript(n connNet) string {
+// flushAddrsScript removes any inherited parent nftables table and the listed
+// loopback aliases inside a branched child copy.
+func flushAddrsScript(addrs []netip.Addr, skip netip.Addr) string {
 	var b strings.Builder
 	b.WriteString(guestPath)
 	b.WriteString("nft delete table ip " + nftTable + " 2>/dev/null || true\n")
-	for _, old := range n.olds {
-		if old != n.now {
-			fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", old)
+	for _, a := range addrs {
+		if a != skip {
+			fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", a)
 		}
 	}
 	b.WriteString("true\n")
@@ -303,20 +296,12 @@ func flushInheritedScript(n connNet) string {
 
 // incoming installs Phase 1 rules: lo aliases, port reservations, loose rp_filter,
 // and prerouting rewrite of incoming wire packets to socket addresses.
-// Deletes any prior nftTable and stale lo aliases so branching a copy works cleanly.
 func (p connPlan) incoming() string {
 	if !p.kept {
 		if !p.branched {
 			return ""
 		}
-		var b strings.Builder
-		b.WriteString(guestPath)
-		b.WriteString("nft delete table ip " + nftTable + " 2>/dev/null || true\n")
-		for _, a := range p.staleLo {
-			fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null || true\n", a)
-		}
-		b.WriteString("true\n")
-		return b.String()
+		return flushAddrsScript(p.staleLo, p.now)
 	}
 	var b strings.Builder
 	b.WriteString(guestPath + "set -e\n")
@@ -331,8 +316,6 @@ func (p connPlan) incoming() string {
 		return b.String()
 	}
 	b.WriteString(reserveCmd(p.reservedString()))
-	// Strict rp_filter=1 drops incoming translated packets whose rewritten saddr
-	// does not match eth0's direct subnet; switch to loose mode (2) if strict.
 	if p.rpAll == "1" {
 		b.WriteString("echo 2 >" + rpFilterAll + " 2>/dev/null || true\n")
 	}
@@ -412,12 +395,13 @@ type limitedBuffer struct {
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.left -= len(p); b.left < 0 {
-		return 0, errors.New("guest probe output exceeded limit")
+		return 0, errors.New("guest output exceeded limit")
 	}
 	return b.buf.Write(p)
 }
 
-func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, cp *Copy, nets []connNet) (int, error) {
+// Preserve keeps open TCP connections alive in cp via two-phase stateless nftables rules.
+func (NFTPreserver) Preserve(ctx context.Context, c virtax.Cluster, cp *Copy, nets []ConnNet) (int, error) {
 	work, cancel := context.WithTimeout(ctx, keepTimeout)
 	defer cancel()
 	n := len(cp.Machines)
@@ -446,13 +430,13 @@ func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, cp *Cop
 	}
 	if reason != "" {
 		if branched {
-			_ = each(work, func(i int) string { return flushInheritedScript(nets[i]) }, nil)
+			_ = each(work, func(i int) string { return flushAddrsScript(nets[i].Olds, nets[i].Now) }, nil)
 		}
 		return 0, errors.New(reason)
 	}
 	if kept == 0 {
 		if branched {
-			if err := each(work, func(i int) string { return flushInheritedScript(nets[i]) }, nil); err != nil {
+			if err := each(work, func(i int) string { return flushAddrsScript(nets[i].Olds, nets[i].Now) }, nil); err != nil {
 				return 0, err
 			}
 		}

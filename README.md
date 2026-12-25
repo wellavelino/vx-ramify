@@ -45,6 +45,8 @@ In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` trans
 
 ## Under the Hood: How Open TCP Connections Survive IP Reassignment
 
+*For full system diagrams, sequence flows, extensibility interfaces, and safety invariants, see [`docs/architecture.md`](docs/architecture.md).*
+
 When Virtax restores a captured Point onto a new isolated network, each VM receives a new IPv4 on `eth0` and Virtax's eBPF anti-spoofing drops packets sourced from the original IP — silently hanging every open socket.
 
 `vx-ramify` keeps those sockets alive without modifying guest applications:

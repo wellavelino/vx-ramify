@@ -39,15 +39,9 @@ rp_eth0 1
 }
 
 func TestPlanConnsMultiGenerationBranching(t *testing.T) {
-	// Simulate branching copy c1 -> c2:
-	// - Original IPs were 10.64.0.2 (app) and 10.64.0.3 (db)
-	// - c1 had wire IPs 10.64.1.2 (app) and 10.64.1.3 (db)
-	// - c2 gets wire IPs 10.64.2.2 (app) and 10.64.2.3 (db)
-	// One socket originated in prod (10.64.0.2:40001 <-> 10.64.0.3:5432),
-	// and a second socket was opened inside c1 (10.64.1.2:40002 <-> 10.64.1.3:5432).
-	nets := []connNet{
-		{olds: []netip.Addr{mustAddr("10.64.1.2"), mustAddr("10.64.0.2")}, now: mustAddr("10.64.2.2")},
-		{olds: []netip.Addr{mustAddr("10.64.1.3"), mustAddr("10.64.0.3")}, now: mustAddr("10.64.2.3")},
+	nets := []ConnNet{
+		{Olds: []netip.Addr{mustAddr("10.64.1.2"), mustAddr("10.64.0.2")}, Now: mustAddr("10.64.2.2")},
+		{Olds: []netip.Addr{mustAddr("10.64.1.3"), mustAddr("10.64.0.3")}, Now: mustAddr("10.64.2.3")},
 	}
 	ends := []connEnd{
 		{
@@ -87,10 +81,9 @@ func TestPlanConnsMultiGenerationBranching(t *testing.T) {
 }
 
 func TestPlanConnsRefusesIPCollision(t *testing.T) {
-	// Machine 0's old IP (10.64.0.2) collides with Machine 1's new IP (10.64.0.2)!
-	nets := []connNet{
-		{olds: []netip.Addr{mustAddr("10.64.0.2")}, now: mustAddr("10.64.0.3")},
-		{olds: []netip.Addr{mustAddr("10.64.0.3")}, now: mustAddr("10.64.0.2")},
+	nets := []ConnNet{
+		{Olds: []netip.Addr{mustAddr("10.64.0.2")}, Now: mustAddr("10.64.0.3")},
+		{Olds: []netip.Addr{mustAddr("10.64.0.3")}, Now: mustAddr("10.64.0.2")},
 	}
 	ends := []connEnd{
 		{tools: true, conns: []conn{{self: mustAP("10.64.0.2:40000"), peer: mustAP("10.64.0.3:5432")}}},
@@ -103,9 +96,9 @@ func TestPlanConnsRefusesIPCollision(t *testing.T) {
 }
 
 func TestPlanConnsRefusesOversizedReservedPorts(t *testing.T) {
-	nets := []connNet{
-		{olds: []netip.Addr{mustAddr("10.64.0.2")}, now: mustAddr("10.64.1.2")},
-		{olds: []netip.Addr{mustAddr("10.64.0.3")}, now: mustAddr("10.64.1.3")},
+	nets := []ConnNet{
+		{Olds: []netip.Addr{mustAddr("10.64.0.2")}, Now: mustAddr("10.64.1.2")},
+		{Olds: []netip.Addr{mustAddr("10.64.0.3")}, Now: mustAddr("10.64.1.3")},
 	}
 	var c0, c1 []conn
 	for i := range 200 {
@@ -125,12 +118,10 @@ func TestPlanConnsRefusesOversizedReservedPorts(t *testing.T) {
 }
 
 func TestBranchedCopyFlushesStaleRulesAndLoopback(t *testing.T) {
-	// Machine 0 kept only its gen1 socket (10.64.1.2), so gen0 alias 10.64.0.2 is stale.
-	// Machine 2 has no kept sockets at all, so its inherited nft table + lo aliases must be flushed.
-	nets := []connNet{
-		{olds: []netip.Addr{mustAddr("10.64.1.2"), mustAddr("10.64.0.2")}, now: mustAddr("10.64.2.2")},
-		{olds: []netip.Addr{mustAddr("10.64.1.3"), mustAddr("10.64.0.3")}, now: mustAddr("10.64.2.3")},
-		{olds: []netip.Addr{mustAddr("10.64.1.4"), mustAddr("10.64.0.4")}, now: mustAddr("10.64.2.4")},
+	nets := []ConnNet{
+		{Olds: []netip.Addr{mustAddr("10.64.1.2"), mustAddr("10.64.0.2")}, Now: mustAddr("10.64.2.2")},
+		{Olds: []netip.Addr{mustAddr("10.64.1.3"), mustAddr("10.64.0.3")}, Now: mustAddr("10.64.2.3")},
+		{Olds: []netip.Addr{mustAddr("10.64.1.4"), mustAddr("10.64.0.4")}, Now: mustAddr("10.64.2.4")},
 	}
 	ends := []connEnd{
 		{tools: true, conns: []conn{{self: mustAP("10.64.1.2:40001"), peer: mustAP("10.64.1.3:5432")}}},
@@ -152,8 +143,8 @@ func TestBranchedCopyFlushesStaleRulesAndLoopback(t *testing.T) {
 	if !strings.Contains(in2, "nft delete table ip "+nftTable) || !strings.Contains(in2, "ip addr del 10.64.0.4/32 dev lo") {
 		t.Fatalf("machine 2 (no kept conns) should flush inherited nft table and lo aliases:\n%s", in2)
 	}
-	flush0 := flushInheritedScript(nets[0])
+	flush0 := flushAddrsScript(nets[0].Olds, nets[0].Now)
 	if !strings.Contains(flush0, "nft delete table ip "+nftTable) || !strings.Contains(flush0, "ip addr del 10.64.0.2/32 dev lo") {
-		t.Fatalf("flushInheritedScript missing cleanup:\n%s", flush0)
+		t.Fatalf("flushAddrsScript missing cleanup:\n%s", flush0)
 	}
 }

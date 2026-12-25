@@ -184,7 +184,7 @@ func runExternalCheck(ctx context.Context, r run.Runner, check []string, copyNam
 
 func escapeControl(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 && r != '\t' && r != '\n' {
+		if (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
 			return '?'
 		}
 		return r

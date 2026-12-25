@@ -60,3 +60,14 @@ func TestCLIApplyDryRunUsageError(t *testing.T) {
 		t.Fatalf("apply with no args exit=%d, want 2", code)
 	}
 }
+
+func TestEscapeControlSanitizesTerminalSequences(t *testing.T) {
+	in := "ok\tline\n\x1b[31mred\x1b[0m\r\x7f\u009b2J"
+	got := escapeControl(in)
+	if strings.ContainsAny(got, "\x1b\r\x7f\u009b") {
+		t.Fatalf("control chars survived escapeControl: %q", got)
+	}
+	if !strings.Contains(got, "ok\tline\n") {
+		t.Fatalf("tab/newline should be preserved: %q", got)
+	}
+}
