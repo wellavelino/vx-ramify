@@ -26,6 +26,7 @@ type fakeCluster struct {
 	points      map[string]string // pointID -> bootDiskID
 	networks    map[string]string // netID -> name
 	paused      map[string]bool
+	pauseCount  map[string]int
 	execHistory []string
 	failPauseOn string
 	nextOctet   byte
@@ -34,12 +35,13 @@ type fakeCluster struct {
 
 func newFakeCluster() *fakeCluster {
 	fc := &fakeCluster{
-		machines:  map[string]virtax.Machine{},
-		disks:     map[string]virtax.Disk{},
-		points:    map[string]string{},
-		networks:  map[string]string{"net_orig": "prod"},
-		paused:    map[string]bool{},
-		nextOctet: 10,
+		machines:   map[string]virtax.Machine{},
+		disks:      map[string]virtax.Disk{},
+		points:     map[string]string{},
+		networks:   map[string]string{"net_orig": "prod"},
+		paused:     map[string]bool{},
+		pauseCount: map[string]int{},
+		nextOctet:  10,
 	}
 	fc.addMachine("m_app", "app", "net_orig", "10.64.0.2", "app", nil)
 	fc.addMachine("m_db", "db", "net_orig", "10.64.0.3", "db", nil)
@@ -100,6 +102,7 @@ func (fc *fakeCluster) Run(ctx context.Context, c run.Cmd) error {
 			return errors.New("pause failed")
 		}
 		fc.paused[id] = true
+		fc.pauseCount[id]++
 		m := fc.machines[id]
 		m.Phase = virtax.PhasePaused
 		fc.machines[id] = m
@@ -255,10 +258,15 @@ func TestForkBranchExtractFixAndApplyEndToEnd(t *testing.T) {
 		return nil
 	}
 
-	// 4. ExtractFix runs ddmin on fresh branches from "base" and reduces 5 steps -> 1 verified step!
+	// 4. ExtractFix captures "base" Points ONCE, runs ddmin in parallel, and reduces 5 steps -> 1 verified step!
+	baseCopy, err := m.Show("base")
+	if err != nil {
+		t.Fatalf("Show base: %v", err)
+	}
 	ext, err := m.ExtractFix(context.Background(), ExtractOptions{
 		Copy:     "exp",
 		Baseline: "base",
+		Jobs:     2,
 		Check: func(_ context.Context, copyName string, _ time.Time) (bool, string, error) {
 			cp, err := m.Show(copyName)
 			if err != nil {
@@ -279,6 +287,18 @@ func TestForkBranchExtractFixAndApplyEndToEnd(t *testing.T) {
 	}
 	if !ext.Verified || len(ext.MinimalSteps) != 1 || !strings.Contains(ext.MinimalSteps[0].CommandString(), "pg_terminate_backend") {
 		t.Fatalf("ExtractFix got %+v", ext)
+	}
+	// Verify baseline was paused/captured only ONCE across all ddmin trials and baseline Points were cleaned up.
+	fc.mu.Lock()
+	for _, bm := range baseCopy.Machines {
+		if got := fc.pauseCount[bm.Instance]; got != 1 {
+			t.Errorf("baseline VM %s paused %d times during ExtractFix, want 1", bm.Instance, got)
+		}
+	}
+	leftoverPoints := len(fc.points)
+	fc.mu.Unlock()
+	if leftoverPoints != 0 {
+		t.Fatalf("expected all ExtractFix baseline points to be removed, got %d left", leftoverPoints)
 	}
 
 	// 5. Dry-run Apply does not touch m_db; live Apply runs the 1 verified command on m_db!

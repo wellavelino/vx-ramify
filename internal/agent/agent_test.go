@@ -48,7 +48,10 @@ func TestAgentServerBranchDiffAndExtractFix(t *testing.T) {
 		Diff: func(_ context.Context, base, target string) (*fork.DiffResult, error) {
 			return &fork.DiffResult{Base: base, Target: target}, nil
 		},
-		ExtractFix: func(_ context.Context, copyName, baseline string) (*fork.ExtractResult, error) {
+		ExtractFix: func(_ context.Context, copyName, baseline string, jobs int) (*fork.ExtractResult, error) {
+			if jobs < 1 {
+				t.Errorf("expected jobs >= 1, got %d", jobs)
+			}
 			return &fork.ExtractResult{SourceCopy: copyName, Baseline: baseline, Verified: true}, nil
 		},
 		Destroy: func(_ context.Context, name string) error {

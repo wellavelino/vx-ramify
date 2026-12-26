@@ -261,21 +261,22 @@ Implemented in [`internal/fork/state.go`](../internal/fork/state.go), [`internal
 
 ```mermaid
 flowchart TD
-    START["Input: repaired copy ledger<br/>(e.g. 8 commands: 7 probes + 1 fix)<br/>and untouched baseline copy"]
-    S1["Trial 1: Branch baseline, run 0 cmds, run check.sh<br/>Must FAIL (proves bug reproduces)"]
-    S2["Trial 2: Branch baseline, run all 8 cmds, run check.sh<br/>Must PASS (proves fix reproduces)"]
+    START["Input: repaired copy ledger<br/>(e.g. 8 commands: probes + red herrings + 1 fix)<br/>and untouched baseline copy"]
+    CAP["Capture baseline Virtax Points ONCE<br/>(1 pause on baseline, 0ms prod pause,<br/>bit-identical RAM across every trial)"]
+    S1["Trial 1: Boot from retained Points, run 0 cmds, run check.sh<br/>Must FAIL (proves bug reproduces)"]
+    S2["Trial 2: Boot from retained Points, run all 8 cmds, run check.sh<br/>Must PASS (proves fix reproduces)"]
     SPLIT["Split active set into n chunks (start n = 2)"]
-    TCHUNK["Test each chunk alone on a fresh<br/>ephemeral branch from baseline<br/>(0ms prod pause, auto-destroy in defer)"]
+    TCHUNK["Test up to --jobs chunks in parallel from retained Points<br/>(cancel slow losing siblings on first PASS, auto-destroy)"]
     CHOK{"Any chunk<br/>passed?"}
     RED1["Replace active set with passing chunk<br/>Reset n = 2"]
-    TCOMP["If n > 2: test each complement<br/>(active set minus 1 chunk)"]
+    TCOMP["If n > 2: test complements in parallel<br/>(active set minus 1 chunk)"]
     CMPOK{"Any complement<br/>passed?"}
     RED2["Replace active set with complement<br/>n = max(n - 1, 2)"]
     GRAN{"n < len(active)?"}
     INC["Double granularity:<br/>n = min(2 * n, len(active))"]
-    DONE["1-minimal fix proven!<br/>Emit fix.sh + fix.json (Verified=true)"]
+    DONE["1-minimal fix proven! Remove baseline Points<br/>Emit fix.sh + fix.json (Verified=true)"]
 
-    START --> S1 --> S2 --> SPLIT --> TCHUNK --> CHOK
+    START --> CAP --> S1 --> S2 --> SPLIT --> TCHUNK --> CHOK
     CHOK -->|"Yes"| RED1 --> SPLIT
     CHOK -->|"No"| TCOMP --> CMPOK
     CMPOK -->|"Yes"| RED2 --> SPLIT
@@ -284,6 +285,7 @@ flowchart TD
     GRAN -->|"No"| DONE
 ```
 
+- **Single baseline Point capture + parallel first-PASS cancellation:** `ExtractFix` captures `baseline`'s Virtax Points **once** upfront (`captureBaseline`) and boots every ephemeral trial branch (`bootFromSnapshot`) from that retained Point set — guaranteeing bit-identical initial RAM across all trials, zero repeated pauses on `baseline`, and zero risk of triggering Virtax `0.1.16`'s periodic pause spike mid-search. Up to `--jobs` chunks (default `2`; serialized to `1` under MCP `--serial-check` or when only 1 `--max` slot is free) run concurrently, immediately canceling slow losing siblings as soon as any candidate passes.
 - **Shared `divergedLedger`:** Both `Diff` and `ExtractFix` compute the exact command slice executed after diverging from the baseline copy.
 - **Clean diff & trial logs:** `diffProbeScript` filters out Virtax boot-injected `/etc/hostname`, `/etc/hosts`, and `/etc/resolv.conf` noise, surfaces probe errors explicitly, and `ExtractFix` uses `m.quietCopy()` for ephemeral trial branches so operators see one crisp `PASS`/`FAIL` summary line per trial.
 - **Hardened `apply`:**
@@ -329,13 +331,13 @@ sequenceDiagram
     Inner->>Ref: check.sh (RAMIFY_COPY=agent-2)
     LLM->>Inner: diff_copy(base="agent-1", target="agent-2")
     LLM->>Inner: extract_fix(copy="agent-2", baseline="agent-1")
-    Note over Inner: Reserves 1 --max slot + 15m timeout + honors --serial-check
-    Inner->>Mgr: Zeller ddmin -> verified minimal fix
+    Note over Inner: Reserves up to 2 --max slots (1 if --serial-check) + 15m timeout
+    Inner->>Mgr: Zeller ddmin (single baseline capture + parallel chunks) -> minimal fix
     LLM->>Inner: disconnect / EOF
     Inner->>Mgr: cleanupAll() destroys all session-owned copies
 ```
 
-- **Strict session sandbox:** Agents can only access copies owned by their session (matched by name and nanosecond `ID()`), strictly bounded by `--max` (including reserving 1 slot during `extract_fix` for `ddmin`'s ephemeral trial branch) and bounded to 15 minutes per `extract_fix` run. Agents never receive any tool that can execute on production.
+- **Strict session sandbox:** Agents can only access copies owned by their session (matched by name and nanosecond `ID()`), strictly bounded by `--max` (including reserving up to 2 slots during `extract_fix` for concurrent `ddmin` trial branches, or 1 under `--serial-check`) and bounded to 15 minutes per `extract_fix` run. Agents never receive any tool that can execute on production.
 
 ---
 

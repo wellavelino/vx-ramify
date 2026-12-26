@@ -1,10 +1,13 @@
 package fork
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDDMinFindsMinimalSubset(t *testing.T) {
@@ -90,5 +93,36 @@ func TestDivergedLedgerAndBoundedOutput(t *testing.T) {
 	s := out.String()
 	if !strings.Contains(s, "[output truncated]") || len(s) > 40 {
 		t.Fatalf("boundedOutput = %q", s)
+	}
+}
+
+func TestDDMinParallelCancelsSlowSibling(t *testing.T) {
+	all := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	var canceled atomic.Int32
+	start := time.Now()
+	got, err := ddminParallel(context.Background(), all, 2, func(ctx context.Context, cand []int) (bool, error) {
+		if slices.Contains(cand, 6) {
+			return true, nil
+		}
+		// Failing subsets wait up to 5s unless canceled by a passing sibling.
+		select {
+		case <-ctx.Done():
+			canceled.Add(1)
+			return false, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return false, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("ddminParallel: %v", err)
+	}
+	if !slices.Equal(got, []int{6}) {
+		t.Fatalf("ddminParallel = %v, want [6]", got)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("expected slow failing siblings to be canceled quickly, took %s", elapsed)
+	}
+	if canceled.Load() == 0 {
+		t.Fatal("expected at least one slow sibling to observe round cancellation")
 	}
 }

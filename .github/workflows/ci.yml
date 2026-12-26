@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
       - run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck nftables iproute2
       - name: Install staticcheck and govulncheck
         env:

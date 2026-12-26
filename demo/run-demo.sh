@@ -14,6 +14,7 @@ cd "$(dirname "$0")"
 source ./.demo-env
 
 RAMIFY=${RAMIFY:-vx-ramify}
+export CHECK_WAIT=${CHECK_WAIT:-5}
 
 cleanup() {
   "$RAMIFY" destroy base try-restart-app try-restart-redis try-restart-db try-agent --yes >/dev/null 2>&1 || true
@@ -61,12 +62,12 @@ echo "--- Repair 3: Restart Postgres (breaks worker's live TCP socket) ---"
 ./check.sh try-restart-db || true
 
 echo
-echo "--- Repair 4: Agent investigation (7 read-only probes + 1 surgical fix) ---"
+echo "--- Repair 4: Agent investigation (5 probes + 2 state-mutating red herrings + 1 surgical fix) ---"
 "$RAMIFY" exec try-agent app -- ps -eo pid,comm,args >/dev/null
-"$RAMIFY" exec try-agent app -- ss -tan state established >/dev/null
 "$RAMIFY" exec try-agent redis -- redis-cli llen queue >/dev/null
-"$RAMIFY" exec try-agent redis -- redis-cli client list >/dev/null
+"$RAMIFY" exec try-agent redis -- redis-cli config set tcp-keepalive 60 >/dev/null
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT pid, application_name, state, wait_event FROM pg_stat_activity WHERE datname='shop'" >/dev/null
+"$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "CHECKPOINT" >/dev/null
 "$RAMIFY" exec try-agent db -- psql -U postgres -d shop -c "SELECT relation::regclass, mode, granted, pid FROM pg_locks WHERE relation IS NOT NULL" >/dev/null
 terminated=$("$RAMIFY" exec try-agent db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'")
 echo "  pg_terminate_backend(stock-count) -> ${terminated:-none}"

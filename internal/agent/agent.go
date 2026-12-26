@@ -49,7 +49,7 @@ type Server struct {
 	Destroy    func(ctx context.Context, name string) error
 	Check      func(ctx context.Context, copyName string, takenAt time.Time, out io.Writer) (int, error)
 	Diff       func(ctx context.Context, base, target string) (*fork.DiffResult, error)
-	ExtractFix func(ctx context.Context, copyName, baseline string) (*fork.ExtractResult, error)
+	ExtractFix func(ctx context.Context, copyName, baseline string, jobs int) (*fork.ExtractResult, error)
 
 	mu       sync.Mutex
 	copies   map[string]*ownedCopy
@@ -395,18 +395,24 @@ func (s *Server) extractFix(ctx context.Context, in extractArgs) (*fork.ExtractR
 	if _, err := s.requireOwned(base, false); err != nil {
 		return nil, err
 	}
-	// Reserve 1 slot in the session's --max budget for ddmin's ephemeral trial branch.
+	// Reserve up to 2 slots (1 when --serial-check is set) in the session's
+	// --max budget for ddmin's concurrent ephemeral trial branches.
 	s.mu.Lock()
-	if len(s.copies)+s.forking+1 > s.Max {
+	free := s.Max - (len(s.copies) + s.forking)
+	if free < 1 {
 		have, inflight := len(s.copies), s.forking
 		s.mu.Unlock()
 		return nil, fmt.Errorf("extract_fix needs 1 free copy slot for trial branches (have %d, in-flight %d, max %d); throw away unused copies first", have, inflight, s.Max)
 	}
-	s.forking++
+	jobs := min(2, free)
+	if s.SerialCheck {
+		jobs = 1
+	}
+	s.forking += jobs
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.forking--
+		s.forking -= jobs
 		s.mu.Unlock()
 	}()
 
@@ -419,7 +425,7 @@ func (s *Server) extractFix(ctx context.Context, in extractArgs) (*fork.ExtractR
 	}
 	extCtx, cancel := context.WithTimeout(ctx, extractFixTimeout)
 	defer cancel()
-	return s.ExtractFix(extCtx, in.Copy, base)
+	return s.ExtractFix(extCtx, in.Copy, base, jobs)
 }
 
 func (s *Server) throwAway(ctx context.Context, in copiesArgs) (destroyedOut, error) {

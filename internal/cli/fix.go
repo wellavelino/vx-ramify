@@ -65,6 +65,7 @@ func (a *app) extractFixCmd() *cobra.Command {
 		scriptOut string
 		jsonOut   string
 		maxTrials int
+		jobs      int
 	)
 	cmd := &cobra.Command{
 		Use:   "extract-fix <copy> [--baseline <base>] -- <check-cmd...>",
@@ -86,6 +87,7 @@ on production) and testing candidate subsets with the external referee after --.
 				Copy:      copyName,
 				Baseline:  baseline,
 				MaxTrials: maxTrials,
+				Jobs:      jobs,
 				Check: func(ctx context.Context, cand string, takenAt time.Time) (bool, string, error) {
 					var out bytes.Buffer
 					code, cerr := runExternalCheck(ctx, a.runner, check, cand, takenAt, &out)
@@ -127,6 +129,7 @@ on production) and testing candidate subsets with the external referee after --.
 	cmd.Flags().StringVar(&scriptOut, "out", "", "Write the verified runnable shell script to this path")
 	cmd.Flags().StringVar(&jsonOut, "out-json", "", "Write the full ExtractResult JSON (for `vx-ramify apply --fix-file`) to this path")
 	cmd.Flags().IntVar(&maxTrials, "max-trials", 32, "Maximum ephemeral trial branches to run")
+	cmd.Flags().IntVar(&jobs, "jobs", 2, "Maximum concurrent ephemeral trial branches per ddmin round")
 	return cmd
 }
 

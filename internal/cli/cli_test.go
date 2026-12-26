@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,5 +71,54 @@ func TestEscapeControlSanitizesTerminalSequences(t *testing.T) {
 	}
 	if !strings.Contains(got, "ok\tline\n") {
 		t.Fatalf("tab/newline should be preserved: %q", got)
+	}
+}
+
+func TestCLIExecWarnsOnPipedStdinUnlessNoRecord(t *testing.T) {
+	dir := t.TempDir()
+	copiesDir := filepath.Join(dir, "copies")
+	if err := os.MkdirAll(copiesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cpJSON := `{"name":"c1","ready":true,"machines":[{"role":"db","instance":"m_db"}]}`
+	if err := os.WriteFile(filepath.Join(copiesDir, "c1.json"), []byte(cpJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	readAllRunner := stubRunner{fn: func(_ context.Context, c run.Cmd) error {
+		if c.Stdin != nil {
+			_, _ = io.ReadAll(c.Stdin)
+		}
+		return nil
+	}}
+
+	// 1. Non-empty stdin with recording enabled -> warning emitted.
+	var out, errBuf bytes.Buffer
+	a := &app{stdin: strings.NewReader("SELECT 1;\n"), stdout: &out, stderr: &errBuf, runner: readAllRunner, now: time.Now}
+	if code := a.execute([]string{"--state-dir", dir, "exec", "c1", "db", "--", "psql"}); code != 0 {
+		t.Fatalf("exec exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "stdin bytes are not recorded") {
+		t.Fatalf("expected stdin warning, got stderr=%q", errBuf.String())
+	}
+
+	// 2. Empty stdin -> no warning.
+	errBuf.Reset()
+	a.stdin = strings.NewReader("")
+	if code := a.execute([]string{"--state-dir", dir, "exec", "c1", "db", "--", "true"}); code != 0 {
+		t.Fatalf("exec empty stdin exit=%d", code)
+	}
+	if strings.Contains(errBuf.String(), "stdin bytes are not recorded") {
+		t.Fatalf("unexpected stdin warning on empty stdin: %q", errBuf.String())
+	}
+
+	// 3. Non-empty stdin with --no-record -> no warning.
+	errBuf.Reset()
+	a.stdin = strings.NewReader("SELECT 1;\n")
+	if code := a.execute([]string{"--state-dir", dir, "exec", "--no-record", "c1", "db", "--", "psql"}); code != 0 {
+		t.Fatalf("exec --no-record exit=%d", code)
+	}
+	if strings.Contains(errBuf.String(), "stdin bytes are not recorded") {
+		t.Fatalf("unexpected stdin warning with --no-record: %q", errBuf.String())
 	}
 }

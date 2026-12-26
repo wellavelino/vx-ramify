@@ -3,8 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -162,7 +165,11 @@ func (a *app) execCmd() *cobra.Command {
 			if noRecord {
 				err = m.ExecRaw(cmd.Context(), copyName, role, a.stdin, a.stdout, a.stderr, argv...)
 			} else {
-				err = m.Exec(cmd.Context(), copyName, role, a.stdin, a.stdout, a.stderr, argv...)
+				in, readStdin := stdinWarningNeeded(a.stdin)
+				err = m.Exec(cmd.Context(), copyName, role, in, a.stdout, a.stderr, argv...)
+				if readStdin() {
+					fmt.Fprintln(a.stderr, "vx-ramify: warning: stdin bytes are not recorded in the copy ledger (use sh -c '...' for replayable fixes or pass --no-record)")
+				}
 			}
 			var ee *run.ExitError
 			if errors.As(err, &ee) {
@@ -241,4 +248,43 @@ func (a *app) destroyCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm destruction of the named copies")
 	return cmd
+}
+
+type countingReader struct {
+	r io.Reader
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func stdinWarningNeeded(r io.Reader) (io.Reader, func() bool) {
+	if r == nil {
+		return nil, func() bool { return false }
+	}
+	if f, ok := r.(*os.File); ok {
+		st, err := f.Stat()
+		if err != nil {
+			return f, func() bool { return false }
+		}
+		if st.Mode().IsRegular() {
+			before, serr := f.Seek(0, io.SeekCurrent)
+			return f, func() bool {
+				if serr == nil {
+					if after, err := f.Seek(0, io.SeekCurrent); err == nil {
+						return after > before
+					}
+				}
+				return st.Size() > 0
+			}
+		}
+		// Keep TTYs, sockets, and pipes as *os.File so os/exec passes the fd
+		// directly without spawning a blocking io.Copy goroutine.
+		return f, func() bool { return false }
+	}
+	cr := &countingReader{r: r}
+	return cr, func() bool { return cr.n.Load() > 0 }
 }

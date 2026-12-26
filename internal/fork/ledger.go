@@ -205,6 +205,7 @@ type ExtractOptions struct {
 	Baseline  string    // untouched baseline copy to branch fresh trials from (defaults to Copy.Parent)
 	Check     CheckFunc // external referee oracle
 	MaxTrials int       // safety cap on trial branches (default 32)
+	Jobs      int       // max concurrent ephemeral trial branches per ddmin round (default 2)
 }
 
 // ExtractResult is the verified minimal repair produced by delta debugging.
@@ -274,59 +275,101 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 	case maxTrials < 2:
 		return nil, errs.Refusedf("--max-trials must be at least 2 (need baseline and full-ledger verification)")
 	}
+	jobs := opts.Jobs
+	switch {
+	case jobs == 0:
+		jobs = 2
+	case jobs < 0:
+		return nil, errs.Refusedf("--jobs must be at least 1")
+	}
 
+	// Capture baseline's Virtax Points ONCE so every ddmin trial boots from
+	// bit-identical baseline RAM with zero repeated pauses on baseline.
+	quiet := m.quietCopy()
+	snap, err := quiet.captureBaseline(ctx, baselineName)
+	if err != nil {
+		return nil, fmt.Errorf("capture baseline %s: %w", baselineName, err)
+	}
+	defer func() {
+		if rerr := quiet.removeBaselineSnapshot(ctx, snap); rerr != nil {
+			m.logf("warning: failed to remove extract-fix baseline points: %v", rerr)
+		}
+	}()
+
+	var (
+		stateMu sync.Mutex
+		logMu   sync.Mutex
+	)
 	trials := 0
 	memo := map[string]bool{}
 	prefix := "dd-" + randomHex(4)
-	quiet := m.quietCopy()
+	logLine := func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		m.logf(format, args...)
+	}
 
-	testSubset := func(indices []int) (bool, error) {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
+	testSubset := func(runCtx context.Context, indices []int) (bool, error) {
+		if runCtx.Err() != nil {
+			return false, runCtx.Err()
 		}
 		key := indexKey(indices)
+		stateMu.Lock()
 		if prev, ok := memo[key]; ok {
+			stateMu.Unlock()
 			return prev, nil
 		}
 		if trials >= maxTrials {
+			stateMu.Unlock()
 			return false, nil
 		}
 		trials++
-		tmpName := fmt.Sprintf("%s-%d", prefix, trials)
-		res, err := quiet.Branch(ctx, baselineName, []string{tmpName})
+		trialNum := trials
+		stateMu.Unlock()
+
+		tmpName := fmt.Sprintf("%s-%d", prefix, trialNum)
+		cp, err := quiet.bootFromSnapshot(runCtx, snap, tmpName)
 		if err != nil {
-			return false, fmt.Errorf("trial %d branch: %w", trials, err)
+			if runCtx.Err() != nil {
+				return false, runCtx.Err()
+			}
+			return false, fmt.Errorf("trial %d boot: %w", trialNum, err)
 		}
 		defer func() {
-			clean, cancel := virtax.CleanupContext(ctx)
+			clean, cancel := virtax.CleanupContext(runCtx)
 			defer cancel()
 			if _, derr := quiet.Destroy(clean, []string{tmpName}); derr != nil {
-				m.logf("warning: failed to clean up extract-fix trial branch %s: %v", tmpName, derr)
+				logLine("warning: failed to clean up extract-fix trial branch %s: %v", tmpName, derr)
 			}
 		}()
 
 		for _, idx := range indices {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+			if runCtx.Err() != nil {
+				return false, runCtx.Err()
 			}
 			st := steps[idx]
-			_ = quiet.ExecRaw(ctx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
+			_ = quiet.ExecRaw(runCtx, tmpName, st.Role, nil, io.Discard, io.Discard, st.Argv...)
 		}
-		passed, _, cerr := opts.Check(ctx, tmpName, res.TakenAt)
+		passed, _, cerr := opts.Check(runCtx, tmpName, cp.TakenAt)
+		if runCtx.Err() != nil {
+			return false, runCtx.Err()
+		}
 		if cerr != nil {
-			return false, fmt.Errorf("trial %d check: %w", trials, cerr)
+			return false, fmt.Errorf("trial %d check: %w", trialNum, cerr)
 		}
 		verdict := "FAIL"
 		if passed {
 			verdict = "PASS"
 		}
-		m.logf("extract-fix trial %d: %d/%d steps -> %s", trials, len(indices), len(steps), verdict)
+		logLine("extract-fix trial %d: %d/%d steps -> %s", trialNum, len(indices), len(steps), verdict)
+		stateMu.Lock()
 		memo[key] = passed
+		stateMu.Unlock()
 		return passed, nil
 	}
 
 	// Sanity check 1: baseline alone must NOT already pass.
-	if emptyOK, err := testSubset(nil); err != nil {
+	if emptyOK, err := testSubset(ctx, nil); err != nil {
 		return nil, err
 	} else if emptyOK {
 		return nil, errs.Refusedf("baseline %q already passes the check without any repair commands", baselineName)
@@ -337,13 +380,13 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 		allIdx[i] = i
 	}
 	// Sanity check 2: full ledger must reproduce the passing fix on a fresh branch.
-	if fullOK, err := testSubset(allIdx); err != nil {
+	if fullOK, err := testSubset(ctx, allIdx); err != nil {
 		return nil, err
 	} else if !fullOK {
 		return nil, errs.FailedError(fmt.Errorf("replaying all %d commands from %q on a fresh branch did not pass the check", len(steps), opts.Copy))
 	}
 
-	minimalIdx, err := ddmin(allIdx, testSubset)
+	minimalIdx, err := ddminParallel(ctx, allIdx, jobs, testSubset)
 	if err != nil {
 		return nil, err
 	}
@@ -352,13 +395,16 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 		minimal[i] = steps[idx]
 	}
 
+	stateMu.Lock()
+	totalTrials := trials
+	stateMu.Unlock()
 	return &ExtractResult{
 		SourceCopy:    opts.Copy,
 		Baseline:      baselineName,
 		OriginalSteps: len(steps),
 		MinimalSteps:  minimal,
 		DroppedSteps:  len(steps) - len(minimal),
-		Trials:        trials,
+		Trials:        totalTrials,
 		Verified:      true,
 		Originals:     slices.Clone(src.Originals),
 		Script:        RenderFixScript(src.Originals, minimal),
@@ -369,18 +415,129 @@ func (m *Manager) ExtractFix(ctx context.Context, opts ExtractOptions) (*Extract
 // an ordered slice of step indices, memoizing tested subsets to minimize Virtax
 // branch trials.
 func ddmin(subset []int, test func([]int) (bool, error)) ([]int, error) {
+	return ddminParallel(context.Background(), subset, 1, func(_ context.Context, cand []int) (bool, error) {
+		return test(cand)
+	})
+}
+
+// ddminParallel runs Zeller's ddmin algorithm with up to jobs concurrent
+// candidate evaluations per round, canceling losing sibling trials as soon as
+// any candidate in the round passes.
+func ddminParallel(ctx context.Context, subset []int, jobs int, test func(context.Context, []int) (bool, error)) ([]int, error) {
+	if jobs < 1 {
+		jobs = 1
+	}
+	var mu sync.Mutex
 	memo := map[string]bool{}
-	eval := func(cand []int) (bool, error) {
+
+	evalOne := func(runCtx context.Context, cand []int) (bool, error) {
 		k := indexKey(cand)
+		mu.Lock()
 		if v, ok := memo[k]; ok {
+			mu.Unlock()
 			return v, nil
 		}
-		ok, err := test(cand)
+		mu.Unlock()
+		ok, err := test(runCtx, cand)
 		if err != nil {
 			return false, err
 		}
-		memo[k] = ok
+		if runCtx.Err() == nil {
+			mu.Lock()
+			memo[k] = ok
+			mu.Unlock()
+		}
 		return ok, nil
+	}
+
+	findPassing := func(cands [][]int) ([]int, bool, error) {
+		if len(cands) == 0 {
+			return nil, false, nil
+		}
+		if jobs == 1 || len(cands) == 1 {
+			for _, cand := range cands {
+				ok, err := evalOne(ctx, cand)
+				if err != nil {
+					return nil, false, err
+				}
+				if ok {
+					return cand, true, nil
+				}
+			}
+			return nil, false, nil
+		}
+
+		// Fast path: check memoized results in deterministic order first.
+		var pending [][]int
+		mu.Lock()
+		for _, cand := range cands {
+			if v, ok := memo[indexKey(cand)]; ok {
+				if v {
+					mu.Unlock()
+					return cand, true, nil
+				}
+				continue
+			}
+			pending = append(pending, cand)
+		}
+		mu.Unlock()
+		if len(pending) == 0 {
+			return nil, false, nil
+		}
+
+		roundCtx, cancelRound := context.WithCancel(ctx)
+		defer cancelRound()
+
+		sem := make(chan struct{}, min(jobs, len(pending)))
+		var (
+			wg       sync.WaitGroup
+			resMu    sync.Mutex
+			winIdx   = -1
+			firstErr error
+		)
+	loop:
+		for i, cand := range pending {
+			select {
+			case <-roundCtx.Done():
+				break loop
+			case sem <- struct{}{}:
+			}
+			if roundCtx.Err() != nil {
+				<-sem
+				break loop
+			}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				ok, err := evalOne(roundCtx, cand)
+				resMu.Lock()
+				defer resMu.Unlock()
+				if err != nil {
+					// Ignore cancellations triggered by a winning sibling in this round.
+					if ctx.Err() != nil || !errors.Is(err, context.Canceled) {
+						if firstErr == nil {
+							firstErr = err
+						}
+					}
+					return
+				}
+				if ok && (winIdx < 0 || i < winIdx) {
+					winIdx = i
+					cancelRound()
+				}
+			})
+		}
+		wg.Wait()
+
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		if winIdx >= 0 {
+			return pending[winIdx], true, nil
+		}
+		if firstErr != nil {
+			return nil, false, firstErr
+		}
+		return nil, false, nil
 	}
 
 	n := 2
@@ -389,46 +546,31 @@ func ddmin(subset []int, test func([]int) (bool, error)) ([]int, error) {
 		if n > len(cur) {
 			n = len(cur)
 		}
-		reduced := false
 		chunks := splitChunks(cur, n)
 
 		// 1. Try each individual chunk alone.
-		for _, ch := range chunks {
-			ok, err := eval(ch)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				cur = ch
-				n = 2
-				reduced = true
-				break
-			}
-		}
-		if reduced {
+		if win, ok, err := findPassing(chunks); err != nil {
+			return nil, err
+		} else if ok {
+			cur = win
+			n = 2
 			continue
 		}
 
 		// 2. Try each complement (cur minus one chunk). For n==2, complements are
 		// identical to the two chunks already tested above.
 		if n > 2 {
+			var comps [][]int
 			for i := range chunks {
-				comp := complement(chunks, i)
-				if len(comp) == 0 {
-					continue
-				}
-				ok, err := eval(comp)
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					cur = comp
-					n = max(n-1, 2)
-					reduced = true
-					break
+				if comp := complement(chunks, i); len(comp) > 0 {
+					comps = append(comps, comp)
 				}
 			}
-			if reduced {
+			if win, ok, err := findPassing(comps); err != nil {
+				return nil, err
+			} else if ok {
+				cur = win
+				n = max(n-1, 2)
 				continue
 			}
 		}

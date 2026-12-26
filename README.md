@@ -1,6 +1,6 @@
 # vx-ramify
 
-**Virtax forks a VM. `vx-ramify` branches an entire running multi-VM system — RAM, disks, and open TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
+**Virtax forks a VM. `vx-ramify` *(ramify: to branch)* branches an entire running multi-VM system — RAM, disks, and open TCP & TLS-over-TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
 
 <p align="center">
   <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.16: live Postgres TX fork, fault injection, zero-prod-pause branching, ddmin fix extraction, and verified live production repair" width="860">
@@ -10,7 +10,7 @@
 
 - **Zero Tailscale, zero config files, zero app modifications.** Works directly on any running Virtax machines (`--machine`, `--network`, or `--label`) anywhere `vx node list` answers.
 - **Coordinated multi-VM live-memory `fork` & zero-prod-pause `branch`.**
-- **Surviving inter-VM TCP connections** across isolated Virtax networks and IP reassignments — even across multi-generation branches (`prod → c1 → c2`).
+- **Surviving inter-VM TCP & TLS-over-TCP connections** across isolated Virtax networks and IP reassignments — even across multi-generation branches (`prod → c1 → c2`). In the live Debian 13 Postgres demo, active `psycopg2` SSL sessions keep running across two generations of IP reassignment without dropping a byte.
 - **Closed-loop verified repair (`diff`, `extract-fix`, `apply`):** runs Zeller's delta-debugging (`ddmin`) algorithm on fresh Virtax branches against an external referee, collapsing messy exploratory commands into a minimal proven script before touching production.
 - **Alert-triggered flight recorder (`on-alert`) & MCP server (`mcp`)** for autonomous AI SRE workflows.
 
@@ -76,7 +76,7 @@ Verified automatically in CI inside real Linux network namespaces (`VX_RAMIFY_TE
 
 ## Try It in 2 Minutes (Zero Tailscale, Zero Config)
 
-Requires Go 1.27.5+, `jq`, and a working `vx` CLI (`vx node list` answers).
+Requires Go 1.26+, `jq`, and a working `vx` CLI (`vx node list` answers).
 
 ```sh
 git clone https://github.com/wellavelino/vx-ramify
@@ -151,6 +151,7 @@ Measured directly with `scripts/bench.py` on a 4-vCPU / 16 GB KVM server (`n2-st
 ## Honest Limits
 
 - **TCP over IPv4 on the group's Virtax network:** UDP, native IPv6, and connections to external/managed databases (RDS, Cloud SQL) are not translated.
+- **New connections after fork use Virtax DNS (`--known-as`):** existing open sockets survive IP reassignment transparently, while *new* post-fork connections resolve to the copy's new IPs via Virtax `--known-as` hostnames (apps dialing hardcoded peer IPv4s preserve existing sockets only).
 - **Guest tools:** guests need `ip` (`iproute2`) and `nft` (`nftables`) for live TCP preservation; if absent, `vx-ramify` warns and leaves apps to reconnect cleanly.
 - **App timeouts:** guest timers keep ticking while copies boot; apps with timeouts shorter than copy startup time will reconnect automatically.
 - **Single Virtax cluster:** all machines in one fork must reside on the active `vx` cluster.

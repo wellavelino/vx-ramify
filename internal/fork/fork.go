@@ -416,63 +416,9 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 	kerrs := make([]error, len(copies))
 	preserver := m.preserver()
 	if err = inParallel(len(copies), func(ci int) error {
-		cp := copies[ci]
-		var mu sync.Mutex
-		if err := inParallel(len(sources), func(k int) error {
-			spec := virtax.CopySpec{
-				Name:    cp.MachineName(sources[k].role),
-				Tag:     cp.MachineTag(sources[k].role),
-				KnownAs: sources[k].role,
-				Network: cp.Network,
-			}
-			diskID, err := m.Client.CopyDisk(ctx, boots[k], spec.Name, spec.Tag)
-			if err != nil {
-				return fmt.Errorf("copy %s/%s disk: %w", cp.Name, sources[k].role, err)
-			}
-			spec.Disk = diskID
-			vmID, err := m.Client.StartCopy(ctx, points[k], spec)
-			if err != nil {
-				clean, cancel := virtax.CleanupContext(ctx)
-				defer cancel()
-				_ = m.Client.RemoveDisk(clean, diskID)
-				return fmt.Errorf("copy %s/%s start: %w", cp.Name, sources[k].role, err)
-			}
-			mu.Lock()
-			cp.Machines[k].Instance = vmID
-			werr := m.writeCopy(cp)
-			mu.Unlock()
-			if werr != nil {
-				return werr
-			}
-			if err := m.waitAgent(ctx, vmID); err != nil {
-				return fmt.Errorf("copy %s/%s guest agent: %w", cp.Name, sources[k].role, err)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-
-		list, lerr := m.Client.Machines(ctx)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if lerr != nil {
-			kerrs[ci] = lerr
-			return nil
-		}
-		nets, nerr := connNets(list, srcAddrs, cp)
-		if nerr != nil {
-			kerrs[ci] = nerr
-			return nil
-		}
-		for k := range cp.Machines {
-			cp.Machines[k].Address = nets[k].Now.String()
-		}
-		cp.Connections, kerrs[ci] = preserver.Preserve(ctx, m.Client, cp, nets)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return nil
+		kerr, serr := m.startCopyMachines(ctx, copies[ci], sources, srcAddrs, points, boots, preserver)
+		kerrs[ci] = kerr
+		return serr
 	}); err != nil {
 		return nil, err
 	}
@@ -514,6 +460,262 @@ func (m *Manager) forkSources(ctx context.Context, parentName string, sources []
 	timed("finish")
 	res.Timings["total"] = m.now().Sub(start).Milliseconds()
 	return res, nil
+}
+
+func (m *Manager) startCopyMachines(ctx context.Context, cp *Copy, sources []sourceVM, srcAddrs [][]netip.Addr, points, boots []string, preserver ConnPreserver) (kerr, err error) {
+	var mu sync.Mutex
+	if err := inParallel(len(sources), func(k int) error {
+		spec := virtax.CopySpec{
+			Name:    cp.MachineName(sources[k].role),
+			Tag:     cp.MachineTag(sources[k].role),
+			KnownAs: sources[k].role,
+			Network: cp.Network,
+		}
+		diskID, err := m.Client.CopyDisk(ctx, boots[k], spec.Name, spec.Tag)
+		if err != nil {
+			return fmt.Errorf("copy %s/%s disk: %w", cp.Name, sources[k].role, err)
+		}
+		spec.Disk = diskID
+		vmID, err := m.Client.StartCopy(ctx, points[k], spec)
+		if err != nil {
+			clean, cancel := virtax.CleanupContext(ctx)
+			defer cancel()
+			_ = m.Client.RemoveDisk(clean, diskID)
+			return fmt.Errorf("copy %s/%s start: %w", cp.Name, sources[k].role, err)
+		}
+		mu.Lock()
+		cp.Machines[k].Instance = vmID
+		werr := m.writeCopy(cp)
+		mu.Unlock()
+		if werr != nil {
+			return werr
+		}
+		if err := m.waitAgent(ctx, vmID); err != nil {
+			return fmt.Errorf("copy %s/%s guest agent: %w", cp.Name, sources[k].role, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	list, lerr := m.Client.Machines(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if lerr != nil {
+		return lerr, nil
+	}
+	nets, nerr := connNets(list, srcAddrs, cp)
+	if nerr != nil {
+		return nerr, nil
+	}
+	for k := range cp.Machines {
+		cp.Machines[k].Address = nets[k].Now.String()
+	}
+	cp.Connections, kerr = preserver.Preserve(ctx, m.Client, cp, nets)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return kerr, nil
+}
+
+// baselineSnapshot holds a single captured Point set of a baseline copy so
+// ExtractFix can boot multiple bit-identical ephemeral ddmin trial branches
+// without re-pausing or drifting the baseline between trials.
+type baselineSnapshot struct {
+	parentName      string
+	sources         []sourceVM
+	roles           []string
+	originals       []OriginMachine
+	srcAddrs        [][]netip.Addr
+	inheritedLedger []LedgerEntry
+	points          []string
+	boots           []string
+	takenAt         time.Time
+}
+
+func (m *Manager) captureBaseline(ctx context.Context, fromCopy string) (*baselineSnapshot, error) {
+	unlockParent, err := m.lockCopyWait(ctx, fromCopy)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockParent()
+
+	parent, err := m.Show(fromCopy)
+	if err != nil {
+		return nil, err
+	}
+	if !parent.Ready {
+		return nil, errs.Refusedf("baseline copy %q is not ready", fromCopy)
+	}
+	allMachines, err := m.Client.Machines(ctx)
+	if err != nil {
+		return nil, errs.Preflightf("list Virtax machines: %v", err)
+	}
+	byID := map[string]virtax.Machine{}
+	for _, vm := range allMachines {
+		byID[vm.ID] = vm
+	}
+	sources := make([]sourceVM, len(parent.Machines))
+	roles := make([]string, len(parent.Machines))
+	originals := make([]OriginMachine, len(parent.Machines))
+	srcAddrs := make([][]netip.Addr, len(parent.Machines))
+	for i, pm := range parent.Machines {
+		vm, ok := byID[pm.Instance]
+		if !ok {
+			return nil, errs.Preflightf("baseline copy %s machine %s (%s) no longer exists in Virtax", fromCopy, pm.Role, pm.Instance)
+		}
+		if vm.Phase != virtax.PhaseRunning {
+			return nil, errs.Refusedf("baseline copy %s machine %s (%s) is %s, not running", fromCopy, pm.Role, pm.Instance, vm.Phase)
+		}
+		origin := OriginMachine{Role: pm.Role, Instance: pm.Instance, Name: vm.Name, Address: addrString(vm.Address())}
+		if i < len(parent.Originals) {
+			origin = parent.Originals[i]
+		}
+		addrs := pm.KnownAddrs(vm.Address())
+		sources[i] = sourceVM{
+			role:     pm.Role,
+			instance: pm.Instance,
+			name:     vm.Name,
+			addrs:    addrs,
+			origin:   origin,
+		}
+		roles[i] = pm.Role
+		originals[i] = origin
+		srcAddrs[i] = addrs
+	}
+
+	res := &ForkResult{Parent: fromCopy, Roles: roles, PausedMs: map[string]int64{}, Timings: map[string]int64{}}
+	points, err := m.freeze(ctx, sources, res)
+	keptPoints := slices.DeleteFunc(slices.Clone(points), func(p string) bool { return p == "" })
+	cleanupPoints := func() {
+		if len(keptPoints) == 0 {
+			return
+		}
+		clean, cancel := virtax.CleanupContext(ctx)
+		defer cancel()
+		_ = inParallel(len(keptPoints), func(i int) error {
+			return m.Client.RemovePoint(clean, keptPoints[i])
+		})
+	}
+	if err != nil {
+		cleanupPoints()
+		return nil, err
+	}
+
+	boots := make([]string, len(points))
+	if err := inParallel(len(points), func(i int) error {
+		if err := m.Client.WaitPoint(ctx, points[i]); err != nil {
+			return err
+		}
+		var berr error
+		boots[i], berr = m.Client.BootDisk(ctx, points[i])
+		return berr
+	}); err != nil {
+		cleanupPoints()
+		return nil, err
+	}
+
+	return &baselineSnapshot{
+		parentName:      fromCopy,
+		sources:         sources,
+		roles:           roles,
+		originals:       originals,
+		srcAddrs:        srcAddrs,
+		inheritedLedger: slices.Clone(parent.Ledger),
+		points:          points,
+		boots:           boots,
+		takenAt:         res.TakenAt,
+	}, nil
+}
+
+func (m *Manager) removeBaselineSnapshot(ctx context.Context, snap *baselineSnapshot) error {
+	if snap == nil || len(snap.points) == 0 {
+		return nil
+	}
+	clean, cancel := virtax.CleanupContext(ctx)
+	defer cancel()
+	return inParallel(len(snap.points), func(i int) error {
+		if snap.points[i] == "" {
+			return nil
+		}
+		return m.Client.RemovePoint(clean, snap.points[i])
+	})
+}
+
+// bootFromSnapshot boots one ephemeral trial copy directly from a retained
+// baselineSnapshot without pausing the baseline again. The trial copy does NOT
+// own snap.points, so destroying the trial copy leaves snap intact for sibling
+// and subsequent trials.
+func (m *Manager) bootFromSnapshot(ctx context.Context, snap *baselineSnapshot, name string) (out *Copy, err error) {
+	if err := checkCopyNames(snap.roles, []string{name}); err != nil {
+		return nil, err
+	}
+	unlock, err := m.lockCopy(name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if _, rerr := m.readCopy(name); rerr == nil {
+		return nil, errs.Refusedf("copy %q already exists; destroy it first with `vx-ramify destroy %s --yes`", name, name)
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return nil, rerr
+	}
+
+	cp := &Copy{
+		Name:      name,
+		Parent:    snap.parentName,
+		CreatedAt: m.now().UTC(),
+		TakenAt:   snap.takenAt,
+		Originals: slices.Clone(snap.originals),
+		Machines:  make([]CopyMachine, len(snap.sources)),
+		Ledger:    slices.Clone(snap.inheritedLedger),
+	}
+	for k, s := range snap.sources {
+		var aliases []string
+		for _, a := range s.addrs {
+			aliases = append(aliases, a.String())
+		}
+		cp.Machines[k] = CopyMachine{Role: s.role, Aliases: aliases}
+	}
+
+	defer func() {
+		if err == nil {
+			return
+		}
+		clean, cancel := virtax.CleanupContext(ctx)
+		defer cancel()
+		if derr := m.destroyCopy(clean, cp); derr != nil {
+			err = errors.Join(err, fmt.Errorf("trial copy %s cleanup incomplete: %w", cp.Name, derr))
+		}
+	}()
+
+	if err = m.writeCopy(cp); err != nil {
+		return nil, err
+	}
+	netID, err := m.Client.CreateNetwork(ctx, cp.NetworkName())
+	if err != nil {
+		return nil, fmt.Errorf("create network %s: %w", cp.NetworkName(), err)
+	}
+	cp.Network = netID
+	if err = m.writeCopy(cp); err != nil {
+		return nil, err
+	}
+
+	if kerr, serr := m.startCopyMachines(ctx, cp, snap.sources, snap.srcAddrs, snap.points, snap.boots, m.preserver()); serr != nil {
+		return nil, serr
+	} else if kerr != nil {
+		m.logf("warning: copy %s: open TCP connections could not be preserved: %v", cp.Name, kerr)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	cp.Ready = true
+	if err = m.writeCopy(cp); err != nil {
+		return nil, err
+	}
+	return cp, nil
 }
 
 func checkLeftovers(copies []*Copy, machines []virtax.Machine, disks []virtax.Disk) error {

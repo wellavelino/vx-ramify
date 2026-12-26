@@ -114,10 +114,11 @@ func (a *app) mcpCmd() *cobra.Command {
 				s.Check = func(ctx context.Context, copyName string, takenAt time.Time, out io.Writer) (int, error) {
 					return runExternalCheck(ctx, a.runner, check, copyName, takenAt, out)
 				}
-				s.ExtractFix = func(ctx context.Context, copyName, baseline string) (*fork.ExtractResult, error) {
+				s.ExtractFix = func(ctx context.Context, copyName, baseline string, jobs int) (*fork.ExtractResult, error) {
 					return m.ExtractFix(ctx, fork.ExtractOptions{
 						Copy:     copyName,
 						Baseline: baseline,
+						Jobs:     jobs,
 						Check: func(ctx context.Context, cand string, takenAt time.Time) (bool, string, error) {
 							var buf io.Writer = io.Discard
 							code, cerr := runExternalCheck(ctx, a.runner, check, cand, takenAt, buf)
