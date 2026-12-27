@@ -3,7 +3,7 @@
 **Virtax forks a VM. `vx-ramify` *(ramify: to branch)* branches an entire running multi-VM system — RAM, disks, and open TCP & TLS-over-TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
 
 <p align="center">
-  <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.16: live Postgres TX fork, fault injection, zero-prod-pause branching, ddmin fix extraction, and verified live production repair" width="860">
+  <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.23 (47s): live Postgres TX fork, fault injection, zero-prod-pause branching, parallel ddmin fix extraction, and verified live production repair" width="860">
 </p>
 
 <!-- Upload your voiced video to YouTube and drop the link here before submitting -->
@@ -22,11 +22,11 @@ When a live system deadlocks with in-flight work sitting only in RAM, Redis, or 
 
 ```
 1. DETECT      Alert fires (or operator runs `vx-ramify fork`)
-2. FORK        All VMs pause briefly (~160-190ms) -> CoW Points -> isolated networks
-               Open TCP sockets between VMs stay alive across the new Virtax IPs
+2. FORK        All VMs pause briefly (~52-62ms) -> CoW Points -> isolated networks
+               Open TCP & TLS sockets between VMs stay alive across the new Virtax IPs
 3. BRANCH      `vx-ramify branch` forks copies into parallel experiments (0ms prod pause)
 4. VERIFY      External referee checks each candidate copy from outside
-5. EXTRACT     `vx-ramify extract-fix` runs ddmin on fresh branches: 8 agent cmds -> 1 proven cmd
+5. EXTRACT     `vx-ramify extract-fix` runs parallel ddmin from a single baseline capture: 8 cmds -> 1 proven cmd
 6. APPLY       `vx-ramify apply --yes` executes the minimal verified fix on the live originals
 ```
 
@@ -34,12 +34,12 @@ In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` trans
 
 | Copy | Repair tried | Confirmed orders lost | Live TCP intact? | Referee |
 |---|---|---:|---|---|
-| `try-restart-app` | Restart `app` | 169 | No | **REJECTED** |
-| `try-restart-redis` | Restart `redis` | 361 | No | **REJECTED** |
-| `try-restart-db` | Restart Postgres | 361 (worker socket killed) | No | **REJECTED** |
-| `try-agent` | 7 diagnostic probes + `pg_terminate_backend` | **0** (799 / 799 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
+| `try-restart-app` | Restart `app` (+ clear lock) | 47 | No | **REJECTED** |
+| `try-restart-redis` | Restart `redis` (+ clear lock) | 231 (app/worker crashed) | No | **REJECTED** |
+| `try-restart-db` | Restart Postgres | 361 (SSL socket killed) | No | **REJECTED** |
+| `try-agent` | 5 probes + 2 red herrings + `pg_terminate_backend` | **0** (584 / 584 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
 
-`vx-ramify extract-fix` then branches fresh ephemeral copies from `base` (0 ms pause on prod), runs Zeller's `ddmin`, and collapses the 8 exploratory commands down to the **1 verified command** in 7 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**782 / 782 confirmed orders stored, 0 lost**).
+`vx-ramify extract-fix` then captures `base` once (0 ms pause on prod), runs parallel Zeller `ddmin` with first-PASS sibling cancellation, and collapses all 8 commands (including 2 state-mutating red herrings) down to the **1 verified command** in 8 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**568 / 568 confirmed orders stored, 0 lost**).
 
 ---
 
@@ -129,22 +129,22 @@ vx-ramify on-alert base r1 r2 --network net_0123456789ab --token-file alert.toke
 
 ---
 
-## Measured Benchmarks on Real Virtax 0.1.16 Hardware
+## Measured Benchmarks on Real Virtax 0.1.23 Hardware
 
-Measured directly with `scripts/bench.py` on a 4-vCPU / 16 GB KVM server (`n2-standard-4`, Virtax `0.1.16`) running the live 3-VM `app + redis + db` stack (3 runs per copy count = 42 live copies):
+Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`Linux 6.18`, Virtax `0.1.23`) running the live 3-VM `app + redis + db` stack (3 runs per copy count = 42 live copies):
 
-| Operation | Copies at once | Median ready time | Median prod pause | Live TCP kept |
+| Operation | Copies at once | Median ready time | Median prod pause | Live TCP/TLS kept |
 |---|---:|---:|---:|---|
-| `vx-ramify fork` (gen 1) | 1 | **1.28 s** | **184 ms** | 3 / 3 (all runs) |
-| `vx-ramify fork` (gen 1) | 2 | **2.13 s** | **161 ms** | 3 / 3 in every copy |
-| `vx-ramify fork` (gen 1) | 4 | **4.76 s** | **187 ms** | 3 / 3 in every copy |
-| `vx-ramify branch` (gen 2) | 1 | **1.51 s** | **0 ms** | 3 / 3 (all runs) |
-| `vx-ramify branch` (gen 2) | 2 | **2.58 s** | **0 ms** | 3 / 3 in every copy |
-| `vx-ramify branch` (gen 2) | 4 | **5.28 s** | **0 ms** | 3 / 3 in every copy |
+| `vx-ramify fork` (gen 1) | 1 | **0.68 s** | **62 ms** | 3 / 3 (all runs) |
+| `vx-ramify fork` (gen 1) | 2 | **0.91 s** | **52 ms** | 3 / 3 in every copy |
+| `vx-ramify fork` (gen 1) | 4 | **1.82 s** | **62 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 1 | **0.66 s** | **0 ms** | 3 / 3 (all runs) |
+| `vx-ramify branch` (gen 2) | 2 | **0.97 s** | **0 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 4 | **1.73 s** | **0 ms** | 3 / 3 in every copy |
 
-- **126 / 126 live inter-VM TCP connections preserved** across all 42 copies with zero warnings.
-- **First cold capture** of fresh VMs took `8.28 s` (run 1, `k=1`); subsequent warm forks took `1.26–1.28 s`.
-- **Virtax 0.1.16 periodic pause spike:** On the 9th capture of the same machines (`k=4, run=3`), `vx machine pause` spiked to `7,125 ms` (reproducible standalone via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh); see [`docs/virtax-pause-issue.md`](docs/virtax-pause-issue.md)).
+- **126 / 126 live inter-VM TCP & TLS-over-TCP connections preserved** across all 42 copies with zero warnings.
+- **First cold capture** of fresh VMs took `1.15 s` (`96 ms` pause); subsequent warm forks took **`0.68 s`**.
+- **Virtax periodic pause spike (reproduced on both `0.1.16` and `0.1.23`):** On the 9th capture of the same machines (`k=4, run=3`), `vx machine pause` spiked to `1,877 ms` on `0.1.23` (`7,125 ms` on `0.1.16`) — reproducible standalone via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh); see [`docs/virtax-pause-issue.md`](docs/virtax-pause-issue.md).
 
 ---
 
