@@ -90,7 +90,15 @@ sudo install vx-ramify /usr/local/bin/
 ./demo/down.sh        # Tears down all copies, demo VMs, disks, and network
 ```
 
-### Real MCP Server Over Stdio
+### Real MCP Server Over Stdio — Live Unscripted Claude Code SRE Session
+
+This is **not** a mocked script: below is a real, unscripted **Claude Code** session wired exclusively to `vx-ramify mcp` with all local file/bash tools disabled (`--tools ""`) and given only a 2-sentence incident alert (*"Confirmed customer orders stopped landing in the DB while in-flight orders sit in memory"*). In **89 seconds**, Claude autonomously snapshotted production (`agent-1`), branched `agent-2` (investigation) and `agent-3` (clean repair candidate) at **0 ms prod pause**, diagnosed the `stock-count` `LOCK TABLE orders IN SHARE MODE` deadlock, verified `agent-3` (`515/515` stored, `0` lost, `same_tcp=yes`), ran `extract_fix` (`3 → 1` proven command in 6 trials), and handed back `agent-fix.json` — which healed live production with **375/375 orders stored and 0 lost**:
+
+<p align="center">
+  <img src="docs/agent-demo.gif" alt="Real unscripted Claude Code SRE session over vx-ramify MCP: autonomous make_copies, branch_copy, diagnosis, check, extract_fix, and verified zero-loss live production repair" width="860">
+</p>
+
+To run a deterministic, zero-API-spend protocol test of the MCP server:
 
 ```sh
 ./demo/up.sh && ./demo/break.sh
