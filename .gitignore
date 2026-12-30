@@ -6,7 +6,6 @@
 
 # Local state & logs
 .state/
-results/
 *.log
 *.json.tmp
 __pycache__/

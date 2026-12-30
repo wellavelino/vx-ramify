@@ -1,5 +1,7 @@
 # vx-ramify
 
+[![ci](https://github.com/wellavelino/vx-ramify/actions/workflows/ci.yml/badge.svg)](https://github.com/wellavelino/vx-ramify/actions/workflows/ci.yml)
+
 **Virtax forks a VM. `vx-ramify` *(ramify: to branch)* branches an entire running multi-VM system — RAM, disks, and open TCP & TLS-over-TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
 
 <p align="center">
@@ -7,6 +9,14 @@
 </p>
 
 <!-- Upload your voiced video to YouTube and drop the link here before submitting -->
+
+| Start here | What it is |
+|---|---|
+| **[Five-minute judge tour](JUDGES.md)** | Fastest path through the code, proofs, and commands |
+| **[Real unscripted AI agent demo](#real-mcp-server-over-stdio--live-unscripted-claude-code-sre-session)** | Unscripted Claude Code (`--tools ""`) rescuing a live deadlocked 3-VM stack over `vx-ramify mcp` (`0` lost) |
+| **[Architecture & packet flows](docs/architecture.md)** | Diagrams, two-phase `nftables` barrier, `ddmin`, MCP sandbox, and safety invariants |
+| **[Unedited benchmark & run logs](results/)** | Raw `bench.json` (42 copies, `0.68 s` fork), `agent-fix.json`, `mcp-demo.txt`, and `pause-repro-0.1.25.txt` |
+| **[Upstream Virtax issue #2790](https://github.com/boxd-sh/virtax/issues/2790)** | Periodic `vx machine pause --wait` latency spike reproduced on `0.1.16`, `0.1.23`, and `0.1.25` via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) |
 
 - **Zero Tailscale, zero config files, zero app modifications.** Works directly on any running Virtax machines (`--machine`, `--network`, or `--label`) anywhere `vx node list` answers.
 - **Coordinated multi-VM live-memory `fork` & zero-prod-pause `branch`.**
@@ -152,7 +162,7 @@ Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`L
 
 - **126 / 126 live inter-VM TCP & TLS-over-TCP connections preserved** across all 42 copies with zero warnings.
 - **First cold capture** of fresh VMs took `1.15 s` (`96 ms` pause); subsequent warm forks took **`0.68 s`**.
-- **Virtax periodic pause spike (reproduced on both `0.1.16` and `0.1.23`):** On the 9th capture of the same machines (`k=4, run=3`), `vx machine pause` spiked to `1,877 ms` on `0.1.23` (`7,125 ms` on `0.1.16`) — reproducible standalone via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh); see [`docs/virtax-pause-issue.md`](docs/virtax-pause-issue.md).
+- **Virtax periodic pause spike (reproduced on `0.1.16`, `0.1.23`, and `0.1.25`):** Reported upstream in [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790). On round 9 (and every 7th capture thereafter), `vx machine pause` spiked to `1,877 ms` on `0.1.23` (`7,125 ms` on `0.1.16`) — reproducible standalone in 10 seconds via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) (raw `0.1.25` 20-round log in [`results/pause-repro-0.1.25.txt`](results/pause-repro-0.1.25.txt)).
 
 ---
 
@@ -164,6 +174,15 @@ Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`L
 - **App timeouts:** guest timers keep ticking while copies boot; apps with timeouts shorter than copy startup time will reconnect automatically.
 - **Single Virtax cluster:** all machines in one fork must reside on the active `vx` cluster.
 - **Data sensitivity:** copies hold live RAM and disk state (including secrets) from the originals — treat copies with the same access control as production.
+
+---
+
+## Built During the Virtax Holiday Hackathon
+
+Built from scratch as a standalone Virtax-native Go CLI and MCP server during the Virtax Holiday Hackathon (Dec 21, 2026 – Jan 2, 2027):
+- Standalone Virtax `Cluster` & `ConnPreserver` engine (`fork`, multi-generation zero-prod-pause `branch`, two-phase stateless `nftables` live TCP/TLS bridge, root Linux `netns` CI verification).
+- Closed-loop verified repair (`diff`, single-baseline parallel Zeller `ddmin` `extract-fix` with first-PASS sibling cancellation, target-verified `apply`), hardened Prometheus `on-alert` webhook, and session-sandboxed `mcp` server.
+- Zero-Tailscale 3-VM demo stack, 42-copy real-hardware benchmarks on Virtax `0.1.23`, live unscripted Claude Code MCP rescue, and upstream bug report [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790).
 
 ---
 

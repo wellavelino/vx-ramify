@@ -1,0 +1,43 @@
+{
+  "baseline": "agent-1",
+  "dropped_steps": 2,
+  "minimal_steps": [
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "su postgres -c \"psql -X -d shop -Atc \\\"select pid, pg_terminate_backend(pid) from pg_stat_activity where datname='shop' and application_name='stock-count'\\\"\""
+      ],
+      "duration_ms": 161,
+      "exit_code": 0,
+      "role": "db",
+      "seq": 1,
+      "timestamp": "2026-12-27T18:34:30.31949456Z"
+    }
+  ],
+  "original_steps": 3,
+  "originals": [
+    {
+      "address": "10.64.0.4",
+      "instance": "mch_5820a43b6d9ab4cf5fe2",
+      "name": "app",
+      "role": "app"
+    },
+    {
+      "address": "10.64.0.3",
+      "instance": "mch_50ba751c0c873c2c8771",
+      "name": "db",
+      "role": "db"
+    },
+    {
+      "address": "10.64.0.2",
+      "instance": "mch_60170cff440ee7fe2353",
+      "name": "redis",
+      "role": "redis"
+    }
+  ],
+  "script": "#!/usr/bin/env bash\n# Verified minimal repair extracted by vx-ramify\nset -euo pipefail\n\n# role: db (db)\nvx machine exec mch_50ba751c0c873c2c8771 --no-terminal -- sh -c 'su postgres -c \"psql -X -d shop -Atc \\\"select pid, pg_terminate_backend(pid) from pg_stat_activity where datname='\\''shop'\\'' and application_name='\\''stock-count'\\''\\\"\"'\n",
+  "source_copy": "agent-3",
+  "trials": 6,
+  "verified": true
+}
