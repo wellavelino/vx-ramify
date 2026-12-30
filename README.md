@@ -185,7 +185,11 @@ Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`L
 
 ## Built During the Virtax Holiday Hackathon
 
-Built from scratch as a standalone Virtax-native Go CLI and MCP server during the Virtax Holiday Hackathon (Dec 21, 2026 – Jan 2, 2027):
+Everything here that works with Virtax was written during the hackathon. The work began on 21 December 2026 in my older project [Province](https://github.com/wellavelino/province/tree/hackathon/virtax): copying a group of machines together, keeping their TCP connections open, the MCP server and the alert webhook. On 25 December it moved to this repository as a tool of its own, and `branch`, `diff`, `extract-fix` and `apply` were added.
+
+Older than the hackathon, from Province: small helpers for running commands and reporting errors (`internal/run`, `internal/errs`).
+
+What was made during the hackathon:
 - Standalone Virtax `Cluster` & `ConnPreserver` engine (`fork`, multi-generation zero-prod-pause `branch`, two-phase stateless `nftables` live TCP/TLS bridge, root Linux `netns` CI verification).
 - Closed-loop verified repair (`diff`, single-baseline parallel Zeller `ddmin` `extract-fix` with first-PASS sibling cancellation, target-verified `apply`), hardened Prometheus `on-alert` webhook, and session-sandboxed `mcp` server.
 - Zero-Tailscale 3-VM demo stack, the same demo on GitHub's machines, benchmarks on Virtax `0.1.23` and `0.1.27`, the recorded Claude Code session, and [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790), fixed in Virtax `0.1.26`.
