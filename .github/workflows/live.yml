@@ -33,6 +33,10 @@ jobs:
           check-latest: true
       - name: Build vx-ramify
         run: go build -o "$HOME/.local/bin/vx-ramify" ./cmd/vx-ramify
+      - name: Stop Docker, whose firewall rules drop what the VMs send
+        run: |
+          sudo systemctl disable --now docker.socket docker.service
+          sudo iptables -P FORWARD ACCEPT
       - name: Install Virtax
         run: ./scripts/virtax-up.sh
       - name: Run the demo ${{ env.ROUNDS }} times
