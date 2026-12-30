@@ -1,6 +1,6 @@
 # Five-Minute Judge Tour — `vx-ramify`
 
-Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailscale, zero config files, zero SSH keys, and zero patches to Virtax**.
+Everything below runs on plain Virtax (`vx node list` answers) — no config file, no SSH keys, and Virtax as released.
 
 ---
 
@@ -22,7 +22,7 @@ Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailsc
   - Control-plane-authoritative IP map (`connNets`), mutual `/proc/net/tcp{,6}` 4-tuple intersection, `< 3800 B` single-write `ip_local_reserved_ports`, `rp_filter=1 → 2` relaxation, multi-generation alias carry-forward + stale flush, and the **two-phase barrier** (`incoming` prerouting on all VMs before `outgoing` on any VM to prevent fatal `TCP RST`s).
 - **Real root Linux `netns` integration test (runs in GitHub Actions CI):** [`internal/fork/conns_linux_test.go`](internal/fork/conns_linux_test.go)
   - Proves gen1 `fork` + gen2 `branch` + strict `rp_filter=1` + 1 MiB transfer + injected mid-install rollback in real Linux network namespaces.
-- **Packet-level diagrams & safety invariants:** [`docs/architecture.md`](docs/architecture.md)
+- **Diagrams:** [in the README](README.md#how-open-connections-survive), and packet by packet with the safety rules in [`docs/architecture.md`](docs/architecture.md)
 
 ---
 
@@ -30,7 +30,7 @@ Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailsc
 
 | File | What it proves |
 |---|---|
-| [`results/bench.json`](results/bench.json) | 42 live copies on Boxd `8 vCPU / 32 GiB` + Virtax `0.1.27`: `0.80 s` fork (`67–76 ms` median pause), `2.03 s` for 4 parallel 3-VM branches (`0 ms` prod pause), `126/126` live TCP/TLS kept, `0` warnings |
+| [`results/bench.json`](results/bench.json) | 42 live copies on Boxd `8 vCPU / 32 GiB` + Virtax `0.1.27`: `0.80 s` fork (`67–76 ms` median pause), `2.03 s` for 4 parallel 3-VM branches (`0 ms` prod pause), the 3 connections of every copy set up again (126 in total), `0` warnings |
 | [`results/demo.txt`](results/demo.txt) | The whole demo as it ran, start to end |
 | [`results/agent-session.jsonl`](results/agent-session.jsonl) | The whole Claude Code session: every call, every answer, with the time since the alert |
 | [`results/agent-fix.json`](results/agent-fix.json) | The fix it ended with, from `extract_fix` (`7 → 1`) |
