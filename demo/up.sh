@@ -137,6 +137,12 @@ for _ in $(seq 30); do [ -s /run/demo/intake.started ] && break; sleep 0.3; done
 [ -s /run/demo/intake.started ] || { tail -20 /var/log/intake.log >&2; exit 1; }
 EOF
 
+# The connections that the referee expects to find again after a repair.
+{
+  echo "INTAKE_CONN='$(vx machine exec "$APP_ID" --no-terminal -- cat /run/demo/intake.started)'"
+  echo "WORKER_CONN='$(vx machine exec "$APP_ID" --no-terminal -- cat /run/demo/worker.started)'"
+} >>"$ENV_FILE"
+
 echo
 echo "Demo stack is live! Orders are flowing: app -> redis -> worker -> db"
 echo "  intake: $(vx machine exec "$APP_ID" --no-terminal -- cat /run/demo/intake.started)"

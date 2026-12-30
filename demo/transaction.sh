@@ -70,13 +70,14 @@ expect_sql() {
 }
 
 row() {
-  local label=$1 copy=$2 action=$3 now count stored
+  local label=$1 copy=$2 action=$3 want=$4 now count stored
   [ -z "$action" ] || expect_sql "$action" "$copy" "$action"
   now=$(in_app "$copy" type-sql 'SELECT pg_backend_pid()')
   [ "$now" = "$session" ] || die "$label has pg_backend_pid=$now, want $session"
   count=$(in_db "$copy" psql -U postgres -d shop -Atc "SELECT count(*) FROM orders WHERE id = $order_id")
   [ "$count" = 1 ] && stored=yes || stored=no
   printf '%-10s %-12s %-10s %s\n' "$label" "${action:--}" "$now" "$stored"
+  [ "$stored" = "$want" ] || die "$label: order stored is '$stored', want '$want'"
 }
 
 echo "Opening a Postgres transaction from app -> db (order $order_id) and pausing mid-transaction..."
@@ -86,15 +87,15 @@ session=$(in_app "" type-sql 'SELECT pg_backend_pid()')
 
 echo
 printf '%-10s %-12s %-10s %s\n' "TARGET" "THE APP SAYS" "PG SESSION" "ORDER STORED"
-row original "" ""
+row original "" "" no
 
 echo
 echo "\$ $RAMIFY fork $c1 $c2 --network $NET_ID"
 "$RAMIFY" fork "$c1" "$c2" --network "$NET_ID"
 
 echo
-row "$c1" "$c1" COMMIT
-row "$c2" "$c2" ROLLBACK
-row original "" ""
+row "$c1" "$c1" COMMIT yes
+row "$c2" "$c2" ROLLBACK no
+row original "" "" no
 echo
 echo "PASS: identical Postgres session ($session) committed in $c1, rolled back in $c2, untouched in original."

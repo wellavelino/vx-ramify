@@ -1,4 +1,6 @@
-# Draft Issue for `boxd-sh/virtax`
+# Virtax issue: a pause that comes late at every 7th capture
+
+> Filed as [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790). Virtax's developers [confirmed it](https://github.com/boxd-sh/virtax/issues/2790#issuecomment-8148309320) and [fixed it in `0.1.26`](https://github.com/boxd-sh/virtax/issues/2790#issuecomment-8175015802). [On `0.1.27`](../results/pause-repro-0.1.27.txt) it is gone.
 
 **Title:** Periodic `vx machine pause --wait` latency spike (15×–38× slower every 7th capture: rounds 9, 16, ...)
 

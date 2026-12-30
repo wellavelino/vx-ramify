@@ -207,7 +207,7 @@ flowchart LR
     subgraph DbVM["Copy VM: db (eth0 = 10.64.1.4, lo += 10.64.0.4/32)"]
         DIN1["nft prerouting (-350)<br/>saddr->10.64.0.2<br/>daddr->10.64.0.4<br/>notrack"]
         DRP["Kernel Routing<br/>loose rp_filter=2<br/>10.64.0.4/32 is local (lo)"]
-        DSOCK["Postgres Socket (PID 7140)<br/>10.64.0.4:5432 <- 10.64.0.2:40000"]
+        DSOCK["Postgres Socket (PID 7144)<br/>10.64.0.4:5432 <- 10.64.0.2:40000"]
         DIN1 --> DRP --> DSOCK
     end
 
@@ -285,7 +285,7 @@ flowchart TD
     GRAN -->|"No"| DONE
 ```
 
-- **Single baseline Point capture + parallel first-PASS cancellation:** `ExtractFix` captures `baseline`'s Virtax Points **once** upfront (`captureBaseline`) and boots every ephemeral trial branch (`bootFromSnapshot`) from that retained Point set — guaranteeing bit-identical initial RAM across all trials, zero repeated pauses on `baseline`, and zero risk of triggering Virtax `0.1.16`'s periodic pause spike mid-search. Up to `--jobs` chunks (default `2`; serialized to `1` under MCP `--serial-check` or when only 1 `--max` slot is free) run concurrently, immediately canceling slow losing siblings as soon as any candidate passes.
+- **Single baseline Point capture + parallel first-PASS cancellation:** `ExtractFix` captures `baseline`'s Virtax Points **once** upfront (`captureBaseline`) and boots every ephemeral trial branch (`bootFromSnapshot`) from that retained Point set — guaranteeing bit-identical initial RAM across all trials, zero repeated pauses on `baseline`, and zero risk of triggering the periodic pause spike of Virtax before `0.1.26` mid-search. Up to `--jobs` chunks (default `2`; serialized to `1` under MCP `--serial-check` or when only 1 `--max` slot is free) run concurrently, immediately canceling slow losing siblings as soon as any candidate passes.
 - **Shared `divergedLedger`:** Both `Diff` and `ExtractFix` compute the exact command slice executed after diverging from the baseline copy.
 - **Clean diff & trial logs:** `diffProbeScript` filters out Virtax boot-injected `/etc/hostname`, `/etc/hosts`, and `/etc/resolv.conf` noise, surfaces probe errors explicitly, and `ExtractFix` uses `m.quietCopy()` for ephemeral trial branches so operators see one crisp `PASS`/`FAIL` summary line per trial.
 - **Hardened `apply`:**
@@ -374,4 +374,4 @@ sequenceDiagram
 | [`internal/agent/agent.go`](../internal/agent/agent.go) | Session-scoped MCP server (`make_copies`, `branch_copy`, `list_copies`, `run`, `check`, `diff_copy`, `extract_fix`, `throw_away`) |
 | [`internal/run/local.go`](../internal/run/local.go) | Subprocess execution, shared `Stdout==Stderr` `syncWriter`, process-group isolation, line-safe `Tail` |
 | [`internal/cli/`](../internal/cli/) | Cobra CLI commands (`root.go`, `fork.go`, `fix.go`, `alert.go`, `mcp.go`), JSON/table output, `escapeControl` |
-| [`demo/`](../demo/) | Self-contained 3-VM zero-Tailscale demo (`up.sh`, `shop.py`, `stock-count.py`, `transaction.sh`, `break.sh`, `check.sh`, `run-demo.sh`, `mcp-demo.py`) |
+| [`demo/`](../demo/) | Self-contained 3-VM zero-Tailscale demo (`up.sh`, `shop.py`, `stock-count.py`, `agent-demo.py`, `transaction.sh`, `break.sh`, `check.sh`, `run-demo.sh`, `mcp-demo.py`) |

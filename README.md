@@ -50,6 +50,8 @@ In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` trans
 | `try-restart-db` | Restart Postgres | 361 stranded in Redis, none lost (the worker's SSL connection is gone and it has no way back) | No | **REJECTED** |
 | `try-agent` | 5 probes + 2 red herrings + `pg_terminate_backend` | **0** (558 / 558 stored) | **Yes** (`redis 5`, `pg 7143`) | **ACCEPTED** |
 
+These are the numbers of [the recorded run](results/demo.txt). There the referee printed `same_tcp=yes` for the `app` restart, because it compared the new process with itself. It now compares with the connections from before the fault, and every restart shows `same_tcp=no`.
+
 `vx-ramify extract-fix` then captures `base` once (0 ms pause on prod), runs parallel Zeller `ddmin` with first-PASS sibling cancellation, and collapses all 8 commands (including 2 state-mutating red herrings) down to the **1 verified command** in 8 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**547 / 547 confirmed orders stored, 0 lost**).
 
 ---

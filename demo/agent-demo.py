@@ -64,7 +64,7 @@ def main():
             elif part["type"] == "tool_use":
                 name = names[part["id"]] = part["name"].removeprefix("mcp__shop__")
                 args = part["input"]
-                shown = f"{args['copy']}/{args['machine']}  {args['command']}" if name == "run" else json.dumps(args)
+                shown = f"{args.get('copy')}/{args.get('machine')}  {args.get('command')}" if name == "run" else json.dumps(args)
                 note("call", f"\033[36m{name}\033[0m  {short(shown)}", tool=name, input=args)
             elif part["type"] == "tool_result":
                 name, text = names.get(part["tool_use_id"], "?"), part["content"]
@@ -72,8 +72,11 @@ def main():
                     text = "".join(c.get("text", "") for c in text)
                 note("answer", f"  \033[32m{name}\033[0m {short(text)}", tool=name, output=text)
                 if name == "extract_fix" and not part.get("is_error"):
-                    fix = json.loads(text)
-    if claude.wait() != 0 or not fix or not fix["verified"]:
+                    try:
+                        fix = json.loads(text)
+                    except ValueError:
+                        fix = None
+    if claude.wait() != 0 or not fix or not fix.get("verified"):
         sys.exit("agent-demo.py: Claude ended without a verified fix")
 
     with open(FIX, "w") as f:
