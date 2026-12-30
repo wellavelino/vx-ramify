@@ -42,7 +42,7 @@ In the demo, orders are confirmed to the customer first and stored a moment late
 | Restart Postgres | none lost, but 361 stranded in Redis: the worker's connection is gone and it doesn't open another | rejected |
 | End the one stuck database session | **558 of 558 stored, on the same connections** | **accepted** |
 
-The referee is [a script of yours](demo/check.sh) that runs outside the copies. Here it counts every order and compares the connections with the ones from before the fault.
+The referee is [a script of yours](demo/check.sh) that runs outside the copies. Here it counts every order and compares the connections with the ones from before the fault. In [the recorded run](results/demo.txt) it still compared a restarted app with itself, so the first line there says `same_tcp=yes`. That is corrected, and [the runs on GitHub](results/github) show it.
 
 ## How the fix is cut down
 
