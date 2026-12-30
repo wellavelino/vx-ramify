@@ -167,7 +167,7 @@ Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`L
 
 - **126 / 126 live inter-VM TCP & TLS-over-TCP connections preserved** across all 42 copies with zero warnings.
 - **The first capture of fresh VMs** took `1.17 s` with a `111 ms` pause, the longest of the 9 forks.
-- **On GitHub's machines** (4 cores, Virtax inside a cloud VM) the whole demo passed 9 times out of 9, on 3 empty machines, and all 162 connections of the benchmark's 54 copies were kept. It is slower there: the first fork of fresh VMs takes 5 to 8 s, and production pauses for 0.1 to 0.7 s in the demo ([logs](results/github), [the run](https://github.com/wellavelino/vx-ramify/actions/runs/52835532230)).
+- **On GitHub's machines** (4 cores, Virtax inside a cloud VM) the whole demo passed 9 times out of 9, on 3 empty machines, and all 162 connections of the benchmark's 54 copies were kept. It is slower there: the first fork of fresh VMs takes 4 to 8 s, and production pauses for 0.2 to 0.7 s in the demo ([logs](results/github), [the run](https://github.com/wellavelino/vx-ramify/actions/runs/52840434307)).
 - **On Virtax `0.1.23`** the same benchmark gave `0.68 s` and a `62 ms` pause for one copy ([log](results/bench-0.1.23.json)). One of its forks paused for `1,877 ms`: the fault reported as [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790), at every 7th capture. Virtax fixed it in `0.1.26`, and [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) shows it [on `0.1.25`](results/pause-repro-0.1.25.txt) and [gone on `0.1.27`](results/pause-repro-0.1.27.txt).
 
 ---

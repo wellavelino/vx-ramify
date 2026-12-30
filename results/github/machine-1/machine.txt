@@ -1,5 +1,5 @@
 vx 0.1.27, built from 8b14ca6b60289398feee5ab58a68d2617f6577f2.
-7.0.0-1018-aws
+7.0.0-1020-azure
 4
 Mem:              15           1          11           0           2          13
-Model name:                              Intel(R) Xeon(R) 6975P-C
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C

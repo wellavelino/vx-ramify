@@ -34,7 +34,7 @@ Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailsc
 | [`results/demo.txt`](results/demo.txt) | The whole demo as it ran, start to end |
 | [`results/agent-session.jsonl`](results/agent-session.jsonl) | The whole Claude Code session: every call, every answer, with the time since the alert |
 | [`results/agent-fix.json`](results/agent-fix.json) | The fix it ended with, from `extract_fix` (`7 → 1`) |
-| [`results/github/`](results/github) | The same demo from [one run on GitHub's machines](https://github.com/wellavelino/vx-ramify/actions/runs/52835532230): 9 of 9 passed, with a benchmark on each machine |
+| [`results/github/`](results/github) | The same demo from [one run on GitHub's machines](https://github.com/wellavelino/vx-ramify/actions/runs/52840434307): 9 of 9 passed, with a benchmark on each machine |
 | [`results/mcp-demo.txt`](results/mcp-demo.txt) | Deterministic stdio MCP JSON-RPC protocol harness output (`MCP DEMO PASS`) |
 | [`0.1.25`](results/pause-repro-0.1.25.txt) and [`0.1.27`](results/pause-repro-0.1.27.txt) pause logs | [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790) before and after Virtax fixed it in `0.1.26` |
 

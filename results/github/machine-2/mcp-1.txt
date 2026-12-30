@@ -1,0 +1,32 @@
+Fault active: stock-count holds LOCK TABLE orders IN SHARE MODE on db.
+Waiting for confirmed orders to pile up in app RAM and Redis RAM...
+System stuck:
+  confirmed orders:  1033
+  stored in db:      878
+  in Redis RAM only: 120
+  in app RAM only:   52
+vx-ramify: make_copies: mcpdemo-1
+vx-ramify: pausing app, db, redis for coordinated snapshot
+vx-ramify: app, db, redis resumed; waiting for Virtax points
+vx-ramify: starting mcpdemo-1 on isolated networks (per-copy pipelined)
+vx-ramify: branch_copy mcpdemo-1 -> mcpdemo-2
+vx-ramify: pausing app, db, redis for coordinated snapshot
+vx-ramify: app, db, redis resumed; waiting for Virtax points
+vx-ramify: starting mcpdemo-2 on isolated networks (per-copy pipelined)
+vx-ramify: extract-fix trial 1: 0/4 steps -> FAIL
+vx-ramify: extract-fix trial 2: 4/4 steps -> PASS
+vx-ramify: extract-fix trial 3: 2/4 steps -> PASS
+vx-ramify: extract-fix trial 6: 1/4 steps -> PASS
+MCP connected: {'name': 'vx-ramify', 'version': 'dev'}
+MCP tools: branch_copy, check, diff_copy, extract_fix, list_copies, make_copies, run, throw_away
+make_copies -> mcpdemo-1 (machines: ['app', 'db', 'redis'])
+branch_copy -> mcpdemo-2 (zero pause on prod)
+run [mcpdemo-2/redis] exit=0
+run [mcpdemo-2/db] exit=0
+run [mcpdemo-2/db] exit=0
+run [mcpdemo-2/db] exit=0
+check [mcpdemo-2] passed=True: ACCEPTED [mcpdemo-2]: confirmed=1055 stored=1055 lost=0 same_tcp=yes (redis 5 postgres 7143)
+diff_copy [mcpdemo-1 -> mcpdemo-2]: 4 ledger steps
+extract_fix: 4 -> 1 step(s) in 6 trials (verified=True)
+throw_away -> ['mcpdemo-2', 'mcpdemo-1']
+MCP DEMO PASS
