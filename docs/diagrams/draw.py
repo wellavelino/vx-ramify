@@ -10,11 +10,14 @@ from html import escape
 HERE = os.path.dirname(os.path.abspath(__file__))
 SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
 MONO = "ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace"
+# Pastel fills with a soft edge; "...ink" is the same hue, dark enough to read as text.
 THEMES = {
-    "light": dict(ink="#1f2328", dim="#59636e", line="#8c959f", box="#f6f8fa", edge="#d1d9e0",
-                  red="#cf222e", redbg="#ffebe9", green="#1a7f37", greenbg="#dafbe1", blue="#0969da", bluebg="#ddf4ff"),
-    "dark": dict(ink="#f0f6fc", dim="#9198a1", line="#656c76", box="#151b23", edge="#3d444d",
-                 red="#f85149", redbg="#2d1417", green="#3fb950", greenbg="#12261a", blue="#4493f8", bluebg="#121d2f"),
+    "light": dict(ink="#3b4252", dim="#6b7385", line="#aab2c2", box="#f7f7fb", edge="#d9dce8",
+                  red="#eba9b0", redbg="#fdeef0", redink="#a8485a", green="#9dd0b2", greenbg="#ebf7f0", greenink="#2f7a55",
+                  blue="#a9c4ec", bluebg="#edf3fd", blueink="#456fa8"),
+    "dark": dict(ink="#e3e6ee", dim="#a0a7b8", line="#6f788c", box="#1b202b", edge="#3a4152",
+                 red="#b9808a", redbg="#33232a", redink="#f0b3bc", green="#7fb497", greenbg="#1f3029", greenink="#ace0c3",
+                 blue="#829fca", bluebg="#212b3d", blueink="#b4cdf3"),
 }
 
 
@@ -72,7 +75,7 @@ def loop(c):
         col = "green" if ok else "red"
         s.arrow([(698, y + 29), (736, y + 29)], col)
         s.box(738, y, 202, 58, col + "bg", col)
-        s.text(754, y + 25, "accepted" if ok else "rejected", 13, col, bold=True)
+        s.text(754, y + 25, "accepted" if ok else "rejected", 13, col + "ink", bold=True)
         s.text(754, y + 44, result, 14)
     # extract + apply
     s.arrow([(839, 328), (839, 374)], "green")
@@ -90,15 +93,15 @@ def connections(c):
     for x, name, old, new, port in ((20, "app", "10.64.0.2", "10.64.1.2", "40000"), (660, "db", "10.64.0.3", "10.64.1.3", "5432")):
         s.box(x, 20, 280, 214)
         s.text(x + 18, 46, f"copy of {name}", 15, bold=True)
-        s.text(x + 262, 46, f"now {new}", 13, "blue", mono=True, at="end")
+        s.text(x + 262, 46, f"now {new}", 13, "blueink", mono=True, at="end")
         s.box(x + 18, 62, 244, 58, "bluebg", "blue")
         s.text(x + 34, 85, "open socket, unchanged", 13)
         s.text(x + 34, 106, f"{old}:{port}", 14, mono=True)
     s.box(38, 162, 244, 54, "greenbg", "green")
-    s.text(54, 184, "outgoing rule", 13, "green", bold=True)
+    s.text(54, 184, "outgoing rule", 13, "greenink", bold=True)
     s.text(54, 204, "old addresses → new ones", 13)
     s.box(678, 162, 244, 54, "greenbg", "green")
-    s.text(694, 184, "incoming rule", 13, "green", bold=True)
+    s.text(694, 184, "incoming rule", 13, "greenink", bold=True)
     s.text(694, 204, "new addresses → old ones", 13)
     s.arrow([(160, 120), (160, 160)])
     s.arrow([(800, 162), (800, 122)])
@@ -141,7 +144,7 @@ def extract(c):
             else:
                 s.box(x, y, w, 34, "box", "edge", dash=True)
         col = "green" if ok else "red"
-        s.text(826, y + 15, "PASS" if ok else "FAIL", 13, col, bold=True)
+        s.text(826, y + 15, "PASS" if ok else "FAIL", 13, col + "ink", bold=True)
         s.text(826, y + 32, note, 12, "dim")
     s.text(20, 308, "Trials 4, 6 and 7 ran beside these and were stopped as soon as their neighbour passed.", 13, "dim")
     return s
