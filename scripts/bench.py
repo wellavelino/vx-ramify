@@ -97,6 +97,12 @@ def main():
         json.dump(results, f, indent=2)
     print("\nSummary:", json.dumps(summary, indent=2))
 
+    runs = results["fork"] + results["branch"]
+    most = max(n for r in runs for n in r["kept_conns"])
+    bad = [r for r in runs if r["warnings"] or min(r["kept_conns"]) < most or most == 0]
+    if bad:
+        raise SystemExit(f"bench.py: {len(bad)} runs lost connections or gave warnings")
+
 
 if __name__ == "__main__":
     main()

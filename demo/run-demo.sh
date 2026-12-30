@@ -21,6 +21,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# must_reject <copy> <lost|stranded>: the referee has to say why, not just fail.
+must_reject() {
+  local verdict
+  if verdict=$(./check.sh "$1"); then echo "run-demo.sh: the referee accepted $1" >&2; exit 1; fi
+  echo "$verdict"
+  grep -qE "^REJECTED .* $2=[1-9]" <<<"$verdict" || { echo "run-demo.sh: expected $1 to be rejected for $2 orders" >&2; exit 1; }
+}
+
 echo "=================================================================="
 echo "BEAT 1: Live TCP transaction across isolated Virtax networks"
 echo "=================================================================="
@@ -47,19 +55,19 @@ echo
 echo "--- Repair 1: Restart app (then clear lock — app RAM buffer is still lost) ---"
 "$RAMIFY" exec try-restart-app app -- /usr/local/bin/start-app
 "$RAMIFY" exec try-restart-app db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
-./check.sh try-restart-app || true
+must_reject try-restart-app lost
 
 echo
 echo "--- Repair 2: Restart Redis (then clear lock — Redis RAM queue is still lost) ---"
 "$RAMIFY" exec try-restart-redis redis -- /usr/local/bin/start-redis
 "$RAMIFY" exec try-restart-redis db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
-./check.sh try-restart-redis || true
+must_reject try-restart-redis lost
 
 echo
-echo "--- Repair 3: Restart Postgres (breaks worker's live TCP socket) ---"
+echo "--- Repair 3: Restart Postgres (cuts worker's connection — queued orders are stranded in Redis) ---"
 # shellcheck disable=SC2016
 "$RAMIFY" exec try-restart-db db -- bash -lc 'read -r v c _ < <(pg_lsclusters -h); setsid pg_ctlcluster "$v" "$c" restart </dev/null >/dev/null 2>&1'
-./check.sh try-restart-db || true
+must_reject try-restart-db stranded
 
 echo
 echo "--- Repair 4: Agent investigation (5 probes + 2 state-mutating red herrings + 1 surgical fix) ---"
@@ -87,6 +95,7 @@ echo "--- Grading repaired copy try-agent ---"
 echo
 echo "\$ $RAMIFY extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh"
 "$RAMIFY" extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh
+[ "$(jq '.minimal_steps | length' fix.json)" = 1 ] || { echo "run-demo.sh: expected a fix of 1 command" >&2; exit 1; }
 
 echo
 echo "--- Generated verified script (fix.sh) ---"

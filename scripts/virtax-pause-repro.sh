@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Minimal standalone `vx`-only reproducer for Virtax 0.1.16's periodic
-# ~3-9s `vx machine pause` latency spike (typically every 7th capture of
-# the same running machine).
+# Minimal standalone `vx`-only reproducer for the periodic
+# `vx machine pause` latency spike of Virtax before 0.1.26 (round 9 and every 7th
+# capture after it): https://github.com/boxd-sh/virtax/issues/2790
 #
 # Usage: ./scripts/virtax-pause-repro.sh [rounds]   (default: 10)
 set -euo pipefail

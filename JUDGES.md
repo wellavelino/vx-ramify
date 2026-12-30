@@ -6,12 +6,13 @@ Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailsc
 
 ## Minute 0–1: See It Work Without Installing Anything
 
-1. **5-beat live CLI proof (47 s on Virtax `0.1.23`):** [`docs/demo.gif`](docs/demo.gif)
-   - Beat 1: Live uncommitted SSL Postgres transaction (`pg_backend_pid = 7140`) forked across isolated Virtax networks → `COMMIT` in `t1`, `ROLLBACK` in `t2`, untouched in original.
-   - Beats 2–3: Deadlocked order pipeline (`app → redis → db`) forked once (`0.84 s`, `70 ms` pause) and branched into 4 parallel repair universes (`2.04 s`, `0 ms` prod pause). All 3 naive restarts are rejected (`47`, `231`, `361` lost orders / broken SSL socket); surgical fix accepted (`584/584`, `0` lost, same TCP/TLS sessions).
-   - Beats 4–5: Zero-noise `diff`, parallel Zeller `ddmin` `extract-fix` (`8 → 1` stripping both probes and 2 state-mutating red herrings), and live `apply --yes` (`568/568`, `0` lost).
-2. **Real unscripted AI agent rescue (89 s, `--tools ""`):** [`docs/agent-demo.gif`](docs/agent-demo.gif)
-   - Real Claude Code connected exclusively to `vx-ramify mcp` with zero local file/bash access and only a 2-sentence incident alert. Autonomously called `make_copies` → `branch_copy` → `run` → `check` → `extract_fix` (`3 → 1` in 6 trials) → operator applied `results/agent-fix.json` to live production (`375/375` stored, `0` lost).
+0. **On GitHub's machines:** the [`live` workflow](https://github.com/wellavelino/vx-ramify/actions/workflows/live.yml) installs Virtax `0.1.27` on an empty machine and runs the whole demo, 3 times on each of 3 machines. Fork the repo and press *Run workflow* to do it yourself.
+1. **5-beat live CLI proof (45 s on Virtax `0.1.27`):** [`docs/demo.gif`](docs/demo.gif)
+   - Beat 1: Live uncommitted SSL Postgres transaction (`pg_backend_pid = 7144`) forked across isolated Virtax networks → `COMMIT` in `t1`, `ROLLBACK` in `t2`, untouched in original.
+   - Beats 2–3: Deadlocked order pipeline (`app → redis → db`) forked once (`0.73 s`, `70 ms` pause) and branched into 4 parallel repair universes (`1.79 s`, `0 ms` prod pause). All 3 naive restarts are rejected (app: `47` orders lost; Redis: `207` lost; Postgres: none lost, but `361` stranded in Redis behind a dead SSL connection); surgical fix accepted (`558/558`, `0` lost, same TCP/TLS sessions).
+   - Beats 4–5: Zero-noise `diff`, parallel Zeller `ddmin` `extract-fix` (`8 → 1` stripping both probes and 2 state-mutating red herrings), and live `apply --yes` (`547/547`, `0` lost).
+2. **Claude Code on the broken shop (70 s from alert to healed, `--tools ""`):** [`docs/agent-demo.gif`](docs/agent-demo.gif)
+   - `vx-ramify mcp` is its only tool, and nothing in the VMs explains the fault. It called `make_copies` → `branch_copy` → `run` → `check` → `extract_fix` (`7 → 1`); the operator applied the result to production (`382/382` stored, `0` lost). [Every call and answer](results/agent-session.jsonl).
 
 ---
 
@@ -29,10 +30,13 @@ Everything below runs on plain Virtax (`vx node list` answers) — **zero Tailsc
 
 | File | What it proves |
 |---|---|
-| [`results/bench.json`](results/bench.json) | 42 live copies on Boxd `8 vCPU / 32 GiB` + Virtax `0.1.23`: `0.68 s` fork (`52–62 ms` pause), `1.73 s` for 4 parallel 3-VM branches (`0 ms` prod pause), `126/126` live TCP/TLS kept, `0` warnings |
-| [`results/agent-fix.json`](results/agent-fix.json) | Verified minimal fix JSON emitted by unscripted Claude Code via `vx-ramify mcp` (`extract_fix`: `3 → 1` step in 6 trials) |
+| [`results/bench.json`](results/bench.json) | 42 live copies on Boxd `8 vCPU / 32 GiB` + Virtax `0.1.27`: `0.80 s` fork (`67–76 ms` median pause), `2.03 s` for 4 parallel 3-VM branches (`0 ms` prod pause), `126/126` live TCP/TLS kept, `0` warnings |
+| [`results/demo.txt`](results/demo.txt) | The whole demo as it ran, start to end |
+| [`results/agent-session.jsonl`](results/agent-session.jsonl) | The whole Claude Code session: every call, every answer, with the time since the alert |
+| [`results/agent-fix.json`](results/agent-fix.json) | The fix it ended with, from `extract_fix` (`7 → 1`) |
+| [`results/github/`](results/github) | The same demo from [one run on GitHub's machines](https://github.com/wellavelino/vx-ramify/actions/runs/52840434307): 9 of 9 passed, with a benchmark on each machine |
 | [`results/mcp-demo.txt`](results/mcp-demo.txt) | Deterministic stdio MCP JSON-RPC protocol harness output (`MCP DEMO PASS`) |
-| [`results/pause-repro-0.1.25.txt`](results/pause-repro-0.1.25.txt) | 20-round standalone reproducer output on Virtax `0.1.25` for upstream issue [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790) (rounds 9 & 16 pause spike) |
+| [`0.1.25`](results/pause-repro-0.1.25.txt) and [`0.1.27`](results/pause-repro-0.1.27.txt) pause logs | [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790) before and after Virtax fixed it in `0.1.26` |
 
 ---
 

@@ -11,9 +11,9 @@ source ./.demo-env
 
 # shellcheck disable=SC2016
 vx machine exec "$DB_ID" --no-terminal -- bash -lc '
-  pkill -f "^python3 /usr/local/bin/demo-app.py stock-count" 2>/dev/null || true
+  pkill -f "^python3 /usr/local/bin/stock-count.py" 2>/dev/null || true
   rm -f /run/demo/stock-count.ready
-  setsid -f python3 /usr/local/bin/demo-app.py stock-count 127.0.0.1 >/var/log/stock-count.log 2>&1 </dev/null
+  setsid -f python3 /usr/local/bin/stock-count.py >/var/log/stock-count.log 2>&1 </dev/null
   for _ in $(seq 30); do [ -s /run/demo/stock-count.ready ] && exit 0; sleep 0.2; done
   tail -20 /var/log/stock-count.log >&2; exit 1
 '

@@ -5,7 +5,7 @@
 **Virtax forks a VM. `vx-ramify` *(ramify: to branch)* branches an entire running multi-VM system — RAM, disks, and open TCP & TLS-over-TCP connections — so you (or an AI agent) can test repairs in parallel, delta-debug the winning fix down to the minimal proven commands, and apply it back to production.**
 
 <p align="center">
-  <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.23 (47s): live Postgres TX fork, fault injection, zero-prod-pause branching, parallel ddmin fix extraction, and verified live production repair" width="860">
+  <img src="docs/demo.gif" alt="vx-ramify 5-beat live demo on Virtax 0.1.27 (45 s): live Postgres TX fork, fault injection, zero-prod-pause branching, parallel ddmin fix extraction, and verified live production repair" width="860">
 </p>
 
 <!-- Upload your voiced video to YouTube and drop the link here before submitting -->
@@ -13,10 +13,11 @@
 | Start here | What it is |
 |---|---|
 | **[Five-minute judge tour](JUDGES.md)** | Fastest path through the code, proofs, and commands |
-| **[Real unscripted AI agent demo](#real-mcp-server-over-stdio--live-unscripted-claude-code-sre-session)** | Unscripted Claude Code (`--tools ""`) rescuing a live deadlocked 3-VM stack over `vx-ramify mcp` (`0` lost) |
+| **[Claude Code on the broken shop](#claude-code-with-vx-ramify-as-its-only-tool)** | Claude Code with `vx-ramify mcp` as its only tool finds and proves the fix for a stuck 3-VM shop (`0` lost) |
 | **[Architecture & packet flows](docs/architecture.md)** | Diagrams, two-phase `nftables` barrier, `ddmin`, MCP sandbox, and safety invariants |
-| **[Unedited benchmark & run logs](results/)** | Raw `bench.json` (42 copies, `0.68 s` fork), `agent-fix.json`, `mcp-demo.txt`, and `pause-repro-0.1.25.txt` |
-| **[Upstream Virtax issue #2790](https://github.com/boxd-sh/virtax/issues/2790)** | Periodic `vx machine pause --wait` latency spike reproduced on `0.1.16`, `0.1.23`, and `0.1.25` via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) |
+| **[Unedited benchmark & run logs](results/)** | The demo, the benchmark, the whole agent session and the runs on GitHub's machines |
+| **[The demo on GitHub's machines](https://github.com/wellavelino/vx-ramify/actions/workflows/live.yml)** | Virtax 0.1.27 by its own installer, then the whole demo, 3 times on each of 3 empty machines |
+| **[Upstream Virtax issue #2790](https://github.com/boxd-sh/virtax/issues/2790)** | A pause that came late at every 7th capture. Found here, confirmed by Virtax's developers and fixed in `0.1.26` |
 
 - **Zero Tailscale, zero config files, zero app modifications.** Works directly on any running Virtax machines (`--machine`, `--network`, or `--label`) anywhere `vx node list` answers.
 - **Coordinated multi-VM live-memory `fork` & zero-prod-pause `branch`.**
@@ -32,7 +33,7 @@ When a live system deadlocks with in-flight work sitting only in RAM, Redis, or 
 
 ```
 1. DETECT      Alert fires (or operator runs `vx-ramify fork`)
-2. FORK        All VMs pause briefly (~52-62ms) -> CoW Points -> isolated networks
+2. FORK        All VMs pause briefly (~70 ms) -> CoW Points -> isolated networks
                Open TCP & TLS sockets between VMs stay alive across the new Virtax IPs
 3. BRANCH      `vx-ramify branch` forks copies into parallel experiments (0ms prod pause)
 4. VERIFY      External referee checks each candidate copy from outside
@@ -42,14 +43,16 @@ When a live system deadlocks with in-flight work sitting only in RAM, Redis, or 
 
 In our live 3-VM demo (`app` + `redis` + `db`, where a stuck `stock-count` transaction locks `orders` while confirmed orders pile up in `app` RAM and `redis` RAM):
 
-| Copy | Repair tried | Confirmed orders lost | Live TCP intact? | Referee |
+| Copy | Repair tried | Confirmed orders not stored | Live TCP intact? | Referee |
 |---|---|---:|---|---|
-| `try-restart-app` | Restart `app` (+ clear lock) | 47 | No | **REJECTED** |
-| `try-restart-redis` | Restart `redis` (+ clear lock) | 231 (app/worker crashed) | No | **REJECTED** |
-| `try-restart-db` | Restart Postgres | 361 (SSL socket killed) | No | **REJECTED** |
-| `try-agent` | 5 probes + 2 red herrings + `pg_terminate_backend` | **0** (584 / 584 stored) | **Yes** (`redis 5`, `pg 7139`) | **ACCEPTED** |
+| `try-restart-app` | Restart `app` (+ clear lock) | 47 lost | No | **REJECTED** |
+| `try-restart-redis` | Restart `redis` (+ clear lock) | 207 lost (app and worker crashed) | No | **REJECTED** |
+| `try-restart-db` | Restart Postgres | 361 stranded in Redis, none lost (the worker's SSL connection is gone and it has no way back) | No | **REJECTED** |
+| `try-agent` | 5 probes + 2 red herrings + `pg_terminate_backend` | **0** (558 / 558 stored) | **Yes** (`redis 5`, `pg 7143`) | **ACCEPTED** |
 
-`vx-ramify extract-fix` then captures `base` once (0 ms pause on prod), runs parallel Zeller `ddmin` with first-PASS sibling cancellation, and collapses all 8 commands (including 2 state-mutating red herrings) down to the **1 verified command** in 8 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**568 / 568 confirmed orders stored, 0 lost**).
+These are the numbers of [the recorded run](results/demo.txt). There the referee printed `same_tcp=yes` for the `app` restart, because it compared the new process with itself. It now compares with the connections from before the fault, and every restart shows `same_tcp=no`.
+
+`vx-ramify extract-fix` then captures `base` once (0 ms pause on prod), runs parallel Zeller `ddmin` with first-PASS sibling cancellation, and collapses all 8 commands (including 2 state-mutating red herrings) down to the **1 verified command** in 8 trials — and `vx-ramify apply --fix-file fix.json --yes` heals the live production system (**547 / 547 confirmed orders stored, 0 lost**).
 
 ---
 
@@ -100,12 +103,14 @@ sudo install vx-ramify /usr/local/bin/
 ./demo/down.sh        # Tears down all copies, demo VMs, disks, and network
 ```
 
-### Real MCP Server Over Stdio — Live Unscripted Claude Code SRE Session
+### Claude Code with vx-ramify as its only tool
 
-This is **not** a mocked script: below is a real, unscripted **Claude Code** session wired exclusively to `vx-ramify mcp` with all local file/bash tools disabled (`--tools ""`) and given only a 2-sentence incident alert (*"Confirmed customer orders stopped landing in the DB while in-flight orders sit in memory"*). In **89 seconds**, Claude autonomously snapshotted production (`agent-1`), branched `agent-2` (investigation) and `agent-3` (clean repair candidate) at **0 ms prod pause**, diagnosed the `stock-count` `LOCK TABLE orders IN SHARE MODE` deadlock, verified `agent-3` (`515/515` stored, `0` lost, `same_tcp=yes`), ran `extract_fix` (`3 → 1` proven command in 6 trials), and handed back `agent-fix.json` — which healed live production with **375/375 orders stored and 0 lost**:
+A recorded **Claude Code** session with `vx-ramify mcp` as its only tool (`--tools ""`: no shell, no files). It is told that orders are confirmed but no longer reach the database, and to prove a fix on a copy. Nothing in the VMs explains the fault: the shop's own code and the stock count's are ordinary scripts.
+
+In 66 seconds Claude copied production, branched a copy, found the `stock-count` session that holds the lock, ended it there, had the referee check the copy (`421/421` stored, `0` lost, same connections), and had `extract_fix` cut its 7 commands to the 1 that matters, in fresh copies. The operator then applied that command: **70 seconds from the alert to a healed shop, `382/382` orders stored, `0` lost**. [The whole session, every call and answer](results/agent-session.jsonl). Run it yourself with [`demo/agent-demo.py`](demo/agent-demo.py).
 
 <p align="center">
-  <img src="docs/agent-demo.gif" alt="Real unscripted Claude Code SRE session over vx-ramify MCP: autonomous make_copies, branch_copy, diagnosis, check, extract_fix, and verified zero-loss live production repair" width="860">
+  <img src="docs/agent-demo.gif" alt="Recorded Claude Code session over vx-ramify mcp: it copies production, finds the lock, proves a fix on a copy, and the operator applies it with no order lost" width="860">
 </p>
 
 To run a deterministic, zero-API-spend protocol test of the MCP server:
@@ -147,22 +152,23 @@ vx-ramify on-alert base r1 r2 --network net_0123456789ab --token-file alert.toke
 
 ---
 
-## Measured Benchmarks on Real Virtax 0.1.23 Hardware
+## Measured on Virtax 0.1.27
 
-Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`Linux 6.18`, Virtax `0.1.23`) running the live 3-VM `app + redis + db` stack (3 runs per copy count = 42 live copies):
+Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`Linux 6.18`, Virtax `0.1.27`) running the live 3-VM `app + redis + db` stack (3 runs per copy count = 42 live copies):
 
 | Operation | Copies at once | Median ready time | Median prod pause | Live TCP/TLS kept |
 |---|---:|---:|---:|---|
-| `vx-ramify fork` (gen 1) | 1 | **0.68 s** | **62 ms** | 3 / 3 (all runs) |
-| `vx-ramify fork` (gen 1) | 2 | **0.91 s** | **52 ms** | 3 / 3 in every copy |
-| `vx-ramify fork` (gen 1) | 4 | **1.82 s** | **62 ms** | 3 / 3 in every copy |
-| `vx-ramify branch` (gen 2) | 1 | **0.66 s** | **0 ms** | 3 / 3 (all runs) |
-| `vx-ramify branch` (gen 2) | 2 | **0.97 s** | **0 ms** | 3 / 3 in every copy |
-| `vx-ramify branch` (gen 2) | 4 | **1.73 s** | **0 ms** | 3 / 3 in every copy |
+| `vx-ramify fork` (gen 1) | 1 | **0.80 s** | **76 ms** | 3 / 3 (all runs) |
+| `vx-ramify fork` (gen 1) | 2 | **1.04 s** | **67 ms** | 3 / 3 in every copy |
+| `vx-ramify fork` (gen 1) | 4 | **1.90 s** | **72 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 1 | **0.90 s** | **0 ms** | 3 / 3 (all runs) |
+| `vx-ramify branch` (gen 2) | 2 | **1.08 s** | **0 ms** | 3 / 3 in every copy |
+| `vx-ramify branch` (gen 2) | 4 | **2.03 s** | **0 ms** | 3 / 3 in every copy |
 
 - **126 / 126 live inter-VM TCP & TLS-over-TCP connections preserved** across all 42 copies with zero warnings.
-- **First cold capture** of fresh VMs took `1.15 s` (`96 ms` pause); subsequent warm forks took **`0.68 s`**.
-- **Virtax periodic pause spike (reproduced on `0.1.16`, `0.1.23`, and `0.1.25`):** Reported upstream in [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790). On round 9 (and every 7th capture thereafter), `vx machine pause` spiked to `1,877 ms` on `0.1.23` (`7,125 ms` on `0.1.16`) — reproducible standalone in 10 seconds via [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) (raw `0.1.25` 20-round log in [`results/pause-repro-0.1.25.txt`](results/pause-repro-0.1.25.txt)).
+- **The first capture of fresh VMs** took `1.17 s` with a `111 ms` pause, the longest of the 9 forks.
+- **On GitHub's machines** (4 cores, Virtax inside a cloud VM) the whole demo passed 9 times out of 9, on 3 empty machines, and all 162 connections of the benchmark's 54 copies were kept. It is slower there: the first fork of fresh VMs takes 4 to 8 s, and production pauses for 0.2 to 0.7 s in the demo ([logs](results/github), [the run](https://github.com/wellavelino/vx-ramify/actions/runs/52840434307)).
+- **On Virtax `0.1.23`** the same benchmark gave `0.68 s` and a `62 ms` pause for one copy ([log](results/bench-0.1.23.json)). One of its forks paused for `1,877 ms`: the fault reported as [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790), at every 7th capture. Virtax fixed it in `0.1.26`, and [`scripts/virtax-pause-repro.sh`](scripts/virtax-pause-repro.sh) shows it [on `0.1.25`](results/pause-repro-0.1.25.txt) and [gone on `0.1.27`](results/pause-repro-0.1.27.txt).
 
 ---
 
@@ -179,10 +185,14 @@ Measured directly with `scripts/bench.py` on an 8-vCPU / 32 GiB Boxd machine (`L
 
 ## Built During the Virtax Holiday Hackathon
 
-Built from scratch as a standalone Virtax-native Go CLI and MCP server during the Virtax Holiday Hackathon (Dec 21, 2026 – Jan 2, 2027):
+Everything here that works with Virtax was written during the hackathon. The work began on 21 December 2026 in my older project [Province](https://github.com/wellavelino/province/tree/hackathon/virtax): copying a group of machines together, keeping their TCP connections open, the MCP server and the alert webhook. On 25 December it moved to this repository as a tool of its own, and `branch`, `diff`, `extract-fix` and `apply` were added.
+
+Older than the hackathon, from Province: small helpers for running commands and reporting errors (`internal/run`, `internal/errs`).
+
+What was made during the hackathon:
 - Standalone Virtax `Cluster` & `ConnPreserver` engine (`fork`, multi-generation zero-prod-pause `branch`, two-phase stateless `nftables` live TCP/TLS bridge, root Linux `netns` CI verification).
 - Closed-loop verified repair (`diff`, single-baseline parallel Zeller `ddmin` `extract-fix` with first-PASS sibling cancellation, target-verified `apply`), hardened Prometheus `on-alert` webhook, and session-sandboxed `mcp` server.
-- Zero-Tailscale 3-VM demo stack, 42-copy real-hardware benchmarks on Virtax `0.1.23`, live unscripted Claude Code MCP rescue, and upstream bug report [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790).
+- Zero-Tailscale 3-VM demo stack, the same demo on GitHub's machines, benchmarks on Virtax `0.1.23` and `0.1.27`, the recorded Claude Code session, and [`boxd-sh/virtax#2790`](https://github.com/boxd-sh/virtax/issues/2790), fixed in Virtax `0.1.26`.
 
 ---
 

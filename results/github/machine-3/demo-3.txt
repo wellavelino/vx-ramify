@@ -1,0 +1,127 @@
+==================================================================
+BEAT 1: Live TCP transaction across isolated Virtax networks
+==================================================================
+Opening a Postgres transaction from app -> db (order 9010139) and pausing mid-transaction...
+
+TARGET     THE APP SAYS PG SESSION ORDER STORED
+original   -            7144       no
+
+$ vx-ramify fork t1 t2 --network net_278e0b042b27792f586d
+vx-ramify: pausing app, db, redis for coordinated snapshot
+vx-ramify: app, db, redis resumed; waiting for Virtax points
+vx-ramify: starting t1, t2 on isolated networks (per-copy pipelined)
+forked in 6.58 s (originals paused 0.54 s)
+  t1: 3 machines (app, db, redis), 4 open TCP connections kept
+  t2: 3 machines (app, db, redis), 4 open TCP connections kept
+
+t1         COMMIT       7144       yes
+t2         ROLLBACK     7144       no
+original   -            7144       no
+
+PASS: identical Postgres session (7144) committed in t1, rolled back in t2, untouched in original.
+
+==================================================================
+BEAT 2: Inject production fault (locked orders table)
+==================================================================
+Fault active: stock-count holds LOCK TABLE orders IN SHARE MODE on db.
+Waiting for confirmed orders to pile up in app RAM and Redis RAM...
+System stuck:
+  confirmed orders:  510
+  stored in db:      358
+  in Redis RAM only: 120
+  in app RAM only:   45
+
+==================================================================
+BEAT 3: Fork prod ONCE, branch 4 repair copies (0 ms prod pause)
+==================================================================
+$ vx-ramify fork base --network net_278e0b042b27792f586d
+vx-ramify: pausing app, db, redis for coordinated snapshot
+vx-ramify: app, db, redis resumed; waiting for Virtax points
+vx-ramify: starting base on isolated networks (per-copy pipelined)
+forked in 1.16 s (originals paused 0.41 s)
+  base: 3 machines (app, db, redis), 3 open TCP connections kept
+
+$ vx-ramify branch base try-restart-app try-restart-redis try-restart-db try-agent
+vx-ramify: pausing app, db, redis for coordinated snapshot
+vx-ramify: app, db, redis resumed; waiting for Virtax points
+vx-ramify: starting try-restart-app, try-restart-redis, try-restart-db, try-agent on isolated networks (per-copy pipelined)
+branched from base in 3.23 s (zero pause on production)
+  try-restart-app: 3 machines (app, db, redis), 3 open TCP connections kept
+  try-restart-redis: 3 machines (app, db, redis), 3 open TCP connections kept
+  try-restart-db: 3 machines (app, db, redis), 3 open TCP connections kept
+  try-agent: 3 machines (app, db, redis), 3 open TCP connections kept
+
+--- Repair 1: Restart app (then clear lock — app RAM buffer is still lost) ---
+REJECTED [try-restart-app]: 46 confirmed orders lost (confirmed=531 stored=485 lost=46 stranded=0 same_tcp=no)
+
+--- Repair 2: Restart Redis (then clear lock — Redis RAM queue is still lost) ---
+REJECTED [try-restart-redis]: process crashed (failed: [Errno 104] Connection reset by peer / failed: redis error: b'') (confirmed=594 stored=358 lost=236 stranded=0 same_tcp=no)
+
+--- Repair 3: Restart Postgres (cuts worker's connection — queued orders are stranded in Redis) ---
+REJECTED [try-restart-db]: process crashed (redis 6 / failed: SSL connection has been closed unexpectedly) (confirmed=719 stored=358 lost=0 stranded=361 same_tcp=no)
+
+--- Repair 4: Agent investigation (5 probes + 2 state-mutating red herrings + 1 surgical fix) ---
+  pg_terminate_backend(stock-count) -> t
+
+==================================================================
+BEAT 4: Diff & Delta-Debugged Verified Fix Extraction (ddmin)
+==================================================================
+$ vx-ramify diff base try-agent
+diff base -> try-agent
+
+[app] open TCP: 3 -> 3
+
+[db] open TCP: 3 -> 1
+  - proc: postgres        postgres: 17/main: postgres shop 10.64.0.2(52606) INSERT waiting
+  - proc: postgres        postgres: 17/main: postgres shop 127.0.0.1(58970) idle in transaction
+  + proc: postgres        postgres: 17/main: postgres shop 10.64.0.2(52606) idle
+
+[redis] open TCP: 2 -> 2
+
+commands run in try-agent (8):
+  #1 [app] (exit 0) ps -eo pid,comm,args
+  #2 [redis] (exit 0) redis-cli llen queue
+  #3 [redis] (exit 0) redis-cli config set tcp-keepalive 60
+  #4 [db] (exit 0) psql -U postgres -d shop -c SELECT pid, application_name, state, wait_event FROM pg_stat_activity WHERE datname='shop'
+  #5 [db] (exit 0) psql -U postgres -d shop -c CHECKPOINT
+  #6 [db] (exit 0) psql -U postgres -d shop -c SELECT relation::regclass, mode, granted, pid FROM pg_locks WHERE relation IS NOT NULL
+  #7 [db] (exit 0) psql -U postgres -d shop -Atc SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'
+  #8 [db] (exit 0) psql -U postgres -d shop -Atc SELECT count(*) FROM orders
+
+--- Grading repaired copy try-agent ---
+ACCEPTED [try-agent]: confirmed=744 stored=744 lost=0 same_tcp=yes (redis 5 postgres 7143)
+
+$ vx-ramify extract-fix try-agent --baseline base --out fix.sh --out-json fix.json -- ./check.sh
+vx-ramify: extract-fix trial 1: 0/8 steps -> FAIL
+vx-ramify: extract-fix trial 2: 8/8 steps -> PASS
+vx-ramify: extract-fix trial 3: 4/8 steps -> PASS
+vx-ramify: extract-fix trial 5: 2/8 steps -> PASS
+vx-ramify: extract-fix trial 8: 1/8 steps -> PASS
+extracted minimal fix from try-agent (baseline base): 8 -> 1 step(s) in 8 trials
+  1. [db] psql -U postgres -d shop -Atc SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'
+wrote verified script to fix.sh
+
+--- Generated verified script (fix.sh) ---
+#!/usr/bin/env bash
+# Verified minimal repair extracted by vx-ramify
+set -euo pipefail
+
+# role: db (db)
+vx machine exec mch_550d06796060308859c2 --no-terminal -- psql -U postgres -d shop -Atc 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '\''stock-count'\'''
+
+==================================================================
+BEAT 5: Close the loop on live production (dry-run -> apply)
+==================================================================
+$ vx-ramify apply --fix-file fix.json
+dry run (pass --yes to execute against the original Virtax machines):
+  1. [db -> mch_550d06796060308859c2] psql -U postgres -d shop -Atc SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'
+
+$ vx-ramify apply --fix-file fix.json --yes
+applied to original Virtax machines:
+  1. [db -> mch_550d06796060308859c2] psql -U postgres -d shop -Atc SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'
+     output: t
+
+--- Verifying live original production system ---
+ACCEPTED [--originals]: confirmed=719 stored=719 lost=0 same_tcp=yes (redis 5 postgres 7143)
+
+ALL 5 BEATS PASSED.

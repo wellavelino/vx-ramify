@@ -6,7 +6,7 @@ run [mcpdemo-2/redis] exit=0
 run [mcpdemo-2/db] exit=0
 run [mcpdemo-2/db] exit=0
 run [mcpdemo-2/db] exit=0
-check [mcpdemo-2] passed=True: ACCEPTED [mcpdemo-2]: confirmed=178 stored=178 lost=0 same_tcp=yes (redis 5 postgres 7139)
+check [mcpdemo-2] passed=True: ACCEPTED [mcpdemo-2]: confirmed=1420 stored=1420 lost=0 same_tcp=yes (redis 5 postgres 7143)
 diff_copy [mcpdemo-1 -> mcpdemo-2]: 4 ledger steps
 extract_fix: 4 -> 1 step(s) in 6 trials (verified=True)
 throw_away -> ['mcpdemo-2', 'mcpdemo-1']

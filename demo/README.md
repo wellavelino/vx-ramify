@@ -17,7 +17,7 @@ app (intake + worker) ──TCP──▶ redis (in-memory queue, no disk save)
 Because `worker` holds persistent TCP sockets and both `app` and `redis` hold unpersisted confirmed orders:
 - Restarting `app` → **REJECTED** (loses orders in `app` RAM buffer).
 - Restarting `redis` → **REJECTED** (loses orders in `redis` RAM queue).
-- Restarting `db` → **REJECTED** (breaks `worker`'s live TCP socket to Postgres).
+- Restarting `db` → **REJECTED** (cuts `worker`'s connection to Postgres; no order is lost, but the queue is stranded in Redis).
 - Terminating only the blocking `stock-count` backend → **ACCEPTED** (0 lost orders, same live TCP sockets).
 
 ## Run It End-to-End

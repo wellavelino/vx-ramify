@@ -3,7 +3,10 @@
 # for buffered + Redis orders to drain to Postgres, and verifies:
 #   1. Both intake and worker finished cleanly (no dropped connections)
 #   2. Both kept their EXACT original Redis CLIENT ID and Postgres pg_backend_pid()
-#   3. Every confirmed order is present in Postgres (0 lost, 0 extra)
+#   3. Every confirmed order is present in Postgres (0 missing, 0 extra)
+#
+# A confirmed order that is not in Postgres is either STRANDED (still in Redis,
+# but nothing is left to store it) or LOST (gone from every machine).
 #
 # Usage:
 #   RAMIFY_COPY=<copy> ./demo/check.sh
@@ -53,19 +56,25 @@ wait_file() {
   "
 }
 
-intake_start=$(on app sh -c 'cat /run/demo/intake.started 2>/dev/null || echo missing')
-worker_start=$(on app sh -c 'cat /run/demo/worker.started 2>/dev/null || echo missing')
+intake_start=$INTAKE_CONN
+worker_start=$WORKER_CONN
 intake_end=$(wait_file intake.ended)
 worker_end=$(wait_file worker.ended)
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 on app sh -c 'LC_ALL=C sort -u /run/demo/confirmed 2>/dev/null || true' >"$tmp/confirmed"
+# Redis first: an order that is stored in between counts as stored, not as lost.
+# Redis may be down in a failed repair: then nothing in it can be recovered.
+on redis sh -c 'redis-cli lrange queue 0 -1; redis-cli lrange doing 0 -1' 2>/dev/null |
+  grep -E '^[0-9]+$' | LC_ALL=C sort -u >"$tmp/queued" || true
 on db psql -U postgres -d shop -Atc 'SELECT id FROM orders' | LC_ALL=C sort -u >"$tmp/stored"
 
 confirmed_n=$(wc -l <"$tmp/confirmed")
 stored_n=$(wc -l <"$tmp/stored")
-lost=$(LC_ALL=C comm -23 "$tmp/confirmed" "$tmp/stored" | wc -l)
+LC_ALL=C comm -23 "$tmp/confirmed" "$tmp/stored" >"$tmp/missing"
+stranded=$(LC_ALL=C comm -12 "$tmp/missing" "$tmp/queued" | wc -l)
+lost=$(($(wc -l <"$tmp/missing") - stranded))
 extra=$(LC_ALL=C comm -13 "$tmp/confirmed" "$tmp/stored" | wc -l)
 
 same_conn=yes
@@ -80,6 +89,8 @@ elif [[ "$intake_end" == failed:* ]] || [[ "$worker_end" == failed:* ]]; then
   reason="process crashed ($intake_end / $worker_end)"
 elif [ "$lost" -gt 0 ]; then
   reason="$lost confirmed orders lost"
+elif [ "$stranded" -gt 0 ]; then
+  reason="$stranded confirmed orders stranded in Redis"
 elif [ "$extra" -gt 0 ]; then
   reason="$extra unconfirmed orders in db"
 elif [ "$same_conn" != "yes" ]; then
@@ -87,8 +98,8 @@ elif [ "$same_conn" != "yes" ]; then
 fi
 
 if [ -n "$reason" ]; then
-  printf 'REJECTED [%s]: %s (confirmed=%d stored=%d lost=%d same_tcp=%s)\n' \
-    "$TARGET" "$reason" "$confirmed_n" "$stored_n" "$lost" "$same_conn"
+  printf 'REJECTED [%s]: %s (confirmed=%d stored=%d lost=%d stranded=%d same_tcp=%s)\n' \
+    "$TARGET" "$reason" "$confirmed_n" "$stored_n" "$lost" "$stranded" "$same_conn"
   exit 1
 fi
 

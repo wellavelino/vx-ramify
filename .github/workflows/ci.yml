@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.x'
+          check-latest: true
       - run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck nftables iproute2
       - name: Install staticcheck and govulncheck
         env:

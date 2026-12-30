@@ -2,6 +2,8 @@ module github.com/wellavelino/vx-ramify
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2

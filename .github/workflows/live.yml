@@ -1,0 +1,51 @@
+name: live
+
+# The whole demo on real Virtax, from an empty GitHub-hosted machine:
+# Virtax by its own installer, three VMs, fork, branch, repair, extract, apply.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    name: demo on real Virtax (machine ${{ matrix.machine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    env:
+      VIRTAX_VERSION: 0.1.27
+      ROUNDS: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+      - name: Build vx-ramify
+        run: go build -o "$HOME/.local/bin/vx-ramify" ./cmd/vx-ramify
+      - name: Stop Docker, whose firewall rules drop what the VMs send
+        run: |
+          sudo systemctl disable --now docker.socket docker.service
+          sudo iptables -P FORWARD ACCEPT
+      - name: Install Virtax
+        run: ./scripts/virtax-up.sh
+      - name: Run the demo ${{ env.ROUNDS }} times
+        run: ./scripts/live.sh "$ROUNDS" live-results
+      - name: Summary
+        if: always()
+        run: cat live-results/summary.md >>"$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-results-${{ matrix.machine }}
+          path: live-results
