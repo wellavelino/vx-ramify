@@ -18,7 +18,7 @@ The numbers are from [the recorded demo](results/demo.txt) on Virtax 0.1.27: a s
 
 ## Start here
 
-| | |
+| Read or run | What it is |
 |---|---|
 | **[Five-minute tour for judges](JUDGES.md)** | What to look at, minute by minute |
 | **[The demo on GitHub's machines](https://github.com/wellavelino/vx-ramify/actions/workflows/live.yml)** | An empty machine, Virtax by its own installer, then the whole demo. Fork the repository and run it yourself |
@@ -74,7 +74,7 @@ It works again for a copy of a copy. The code is in [`internal/fork/conns.go`](i
 
 `vx-ramify mcp` gives an agent copies to work on and nothing that runs on production. In [the recorded session](results/agent-session.jsonl), Claude Code has no shell and no files, only this. It is told that orders are confirmed but no longer reach the database. Nothing in the VMs explains the fault.
 
-| Time | |
+| Time | What happens |
 |---|---|
 | 0:02 | copies production, then branches a copy to work on |
 | 0:14 | sees the worker waiting for a lock that the stock count holds |
