@@ -85,7 +85,7 @@ Think of `vx-ramify` as **branching reality into a tree**, testing repairs in se
 ```mermaid
 flowchart LR
     PROD["Live Production<br/>(app + redis + db)<br/>Stuck with orders in RAM"]
-    BASE["base copy<br/>(fork: ~0.2s prod pause)"]
+    BASE["base copy<br/>(fork: ~70 ms prod pause)"]
     R1["try-restart-app<br/>(branch: 0ms prod pause)"]
     R2["try-restart-redis<br/>(branch: 0ms prod pause)"]
     R3["try-restart-db<br/>(branch: 0ms prod pause)"]
@@ -101,7 +101,7 @@ flowchart LR
     BASE -->|"2. branch"| R4
     R1 -.->|"check: REJECTED<br/>(app RAM lost)"| X1["Discarded"]
     R2 -.->|"check: REJECTED<br/>(Redis RAM lost)"| X2["Discarded"]
-    R3 -.->|"check: REJECTED<br/>(worker crashed)"| X3["Discarded"]
+    R3 -.->|"check: REJECTED<br/>(queue stranded)"| X3["Discarded"]
     R4 -->|"3. check: ACCEPTED<br/>(0 lost, same TCP)"| DD
     BASE -.->|"clean baseline"| DD
     DD -->|"4. extract-fix"| FIX
@@ -135,7 +135,7 @@ sequenceDiagram
     end
     Mgr->>Mgr: Write-ahead state (Ready=false, Network IDs)
 
-    Note over Mgr,Orig: Phase 2: Coordinated Freeze (~160-200ms)
+    Note over Mgr,Orig: Phase 2: Coordinated Freeze (~70 ms)
     par Pause all source VMs
         Mgr->>VX: PauseMachine(app)
         Mgr->>VX: PauseMachine(redis)
@@ -374,4 +374,4 @@ sequenceDiagram
 | [`internal/agent/agent.go`](../internal/agent/agent.go) | Session-scoped MCP server (`make_copies`, `branch_copy`, `list_copies`, `run`, `check`, `diff_copy`, `extract_fix`, `throw_away`) |
 | [`internal/run/local.go`](../internal/run/local.go) | Subprocess execution, shared `Stdout==Stderr` `syncWriter`, process-group isolation, line-safe `Tail` |
 | [`internal/cli/`](../internal/cli/) | Cobra CLI commands (`root.go`, `fork.go`, `fix.go`, `alert.go`, `mcp.go`), JSON/table output, `escapeControl` |
-| [`demo/`](../demo/) | Self-contained 3-VM zero-Tailscale demo (`up.sh`, `app.py`, `transaction.sh`, `break.sh`, `check.sh`, `run-demo.sh`, `mcp-demo.py`) |
+| [`demo/`](../demo/) | Self-contained 3-VM zero-Tailscale demo (`up.sh`, `shop.py`, `stock-count.py`, `transaction.sh`, `break.sh`, `check.sh`, `run-demo.sh`, `mcp-demo.py`) |

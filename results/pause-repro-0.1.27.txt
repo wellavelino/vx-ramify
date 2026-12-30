@@ -1,0 +1,13 @@
+vx version: vx 0.1.27, built from 8b14ca6b60289398feee5ab58a68d2617f6577f2.
+
+ROUND  PAUSE_MS     CAPTURE_MS   RESUME_MS   
+1      12           7            32          
+2      10           8            17          
+3      11           7            17          
+4      9            7            22          
+5      10           6            15          
+6      9            7            17          
+7      9            6            15          
+8      11           6            21          
+9      16           7            18          
+10     9            7            16          

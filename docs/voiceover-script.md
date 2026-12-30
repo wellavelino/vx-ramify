@@ -21,8 +21,8 @@ Record over `demo.cast` (47.2 s real-time footage on an 8-vCPU Boxd machine runn
 > We fork production **once** into `base` — **0.84 seconds, 70 milliseconds of pause** — and then use `vx-ramify branch` to spawn four parallel repair experiments (12 live VMs) from `base` in **2.04 seconds with zero pause on production**, keeping all live TCP and TLS connections intact across generation two.
 > Watch the external referee test every naive fix:
 > restarting `app` — even after clearing the DB lock — permanently loses 47 buffered orders: **rejected**.
-> Restarting Redis crashes the pipeline and loses 231 queued orders: **rejected**.
-> Restarting Postgres kills the worker's live SSL socket and loses 361 orders: **rejected**.
+> Restarting Redis crashes the pipeline and loses 207 queued orders: **rejected**.
+> Restarting Postgres cuts the worker's SSL connection and strands 361 orders in Redis: **rejected**.
 > Only the surgical fix — terminating just the blocking `stock-count` backend — drains all 584 orders with zero loss and the exact same TCP sessions."
 
 ### 1:25–2:00 — Beats 4 & 5: Diff, Parallel Delta-Debugged Fix Extraction (`ddmin`), & Live Apply
