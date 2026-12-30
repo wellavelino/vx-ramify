@@ -90,7 +90,6 @@ vx machine exec "$REDIS_ID" --no-terminal --input -- bash -s <<'EOF'
 set -euo pipefail
 cat >/usr/local/bin/start-redis <<'SH'
 #!/bin/sh
-# RAM-only Redis so a restart loses queued orders.
 pkill -x redis-server 2>/dev/null && sleep 1 || true
 exec setsid -f redis-server --bind 0.0.0.0 --protected-mode no --save "" --appendonly no >/var/log/redis.log 2>&1 </dev/null
 SH
@@ -113,22 +112,21 @@ psql -q -U postgres -c 'DROP DATABASE IF EXISTS shop WITH (FORCE)' -c 'CREATE DA
 psql -q -U postgres -d shop -c 'CREATE TABLE orders (id bigint PRIMARY KEY)'
 EOF
 
-for id in "$APP_ID" "$DB_ID"; do
-  vx machine exec "$id" --no-terminal --input -- sh -c 'cat >/usr/local/bin/demo-app.py && chmod +x /usr/local/bin/demo-app.py' <app.py
-done
+vx machine exec "$APP_ID" --no-terminal --input -- sh -c 'cat >/usr/local/bin/shop.py' <shop.py
+vx machine exec "$DB_ID" --no-terminal --input -- sh -c 'cat >/usr/local/bin/stock-count.py' <stock-count.py
 
 vx machine exec "$APP_ID" --no-terminal --input -- bash -s <<'EOF'
 set -euo pipefail
 rm -rf /run/demo && mkdir -p /run/demo
 cat >/usr/local/bin/start-app <<'SH'
 #!/bin/sh
-pkill -f "^python3 /usr/local/bin/demo-app.py intake" 2>/dev/null && sleep 0.5 || true
-exec setsid -f python3 /usr/local/bin/demo-app.py intake redis >/var/log/intake.log 2>&1 </dev/null
+pkill -f "^python3 /usr/local/bin/shop.py intake" 2>/dev/null && sleep 0.5 || true
+exec setsid -f python3 /usr/local/bin/shop.py intake redis >/var/log/intake.log 2>&1 </dev/null
 SH
 cat >/usr/local/bin/start-worker <<'SH'
 #!/bin/sh
-pkill -f "^python3 /usr/local/bin/demo-app.py worker" 2>/dev/null && sleep 0.5 || true
-exec setsid -f python3 /usr/local/bin/demo-app.py worker redis db >/var/log/worker.log 2>&1 </dev/null
+pkill -f "^python3 /usr/local/bin/shop.py worker" 2>/dev/null && sleep 0.5 || true
+exec setsid -f python3 /usr/local/bin/shop.py worker redis db >/var/log/worker.log 2>&1 </dev/null
 SH
 chmod +x /usr/local/bin/start-app /usr/local/bin/start-worker
 start-worker

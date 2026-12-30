@@ -21,6 +21,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+must_reject() {
+  if ./check.sh "$1"; then echo "run-demo.sh: the referee accepted $1" >&2; exit 1; fi
+}
+
 echo "=================================================================="
 echo "BEAT 1: Live TCP transaction across isolated Virtax networks"
 echo "=================================================================="
@@ -47,19 +51,19 @@ echo
 echo "--- Repair 1: Restart app (then clear lock — app RAM buffer is still lost) ---"
 "$RAMIFY" exec try-restart-app app -- /usr/local/bin/start-app
 "$RAMIFY" exec try-restart-app db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
-./check.sh try-restart-app || true
+must_reject try-restart-app
 
 echo
 echo "--- Repair 2: Restart Redis (then clear lock — Redis RAM queue is still lost) ---"
 "$RAMIFY" exec try-restart-redis redis -- /usr/local/bin/start-redis
 "$RAMIFY" exec try-restart-redis db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" >/dev/null
-./check.sh try-restart-redis || true
+must_reject try-restart-redis
 
 echo
-echo "--- Repair 3: Restart Postgres (breaks worker's live TCP socket) ---"
+echo "--- Repair 3: Restart Postgres (cuts worker's connection — queued orders are stranded in Redis) ---"
 # shellcheck disable=SC2016
 "$RAMIFY" exec try-restart-db db -- bash -lc 'read -r v c _ < <(pg_lsclusters -h); setsid pg_ctlcluster "$v" "$c" restart </dev/null >/dev/null 2>&1'
-./check.sh try-restart-db || true
+must_reject try-restart-db
 
 echo
 echo "--- Repair 4: Agent investigation (5 probes + 2 state-mutating red herrings + 1 surgical fix) ---"

@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
-"""Live multi-VM order pipeline for the vx-ramify demo.
+"""Shop order pipeline.
 
-Three roles run across three plain Virtax VMs (app, redis, db):
-  demo-app.py intake <redis>          Confirms orders, buffers in RAM when Redis backs up, pushes to Redis over ONE persistent TCP socket.
-  demo-app.py worker <redis> <db>     Drains Redis -> Postgres over ONE persistent Redis socket and ONE persistent Postgres socket.
-  demo-app.py stock-count <db>        Simulates the production fault: holds LOCK TABLE orders IN SHARE MODE indefinitely.
-
-Why every naive restart loses data or breaks the pipeline:
-  - Restarting `app` loses confirmed orders sitting in intake's RAM buffer.
-  - Restarting `redis` loses confirmed orders sitting in Redis RAM (--save "" --appendonly no).
-  - Restarting `db` breaks worker's persistent Postgres TCP connection, leaving queued orders stranded.
-  - Only terminating the blocking `stock-count` Postgres backend keeps RAM, Redis, AND live TCP sockets intact -> 0 orders lost.
+  shop.py intake <redis>         Confirms orders and queues them in Redis.
+  shop.py worker <redis> <db>    Moves queued orders from Redis into Postgres.
 """
 
 import os
@@ -76,14 +68,13 @@ def run_intake(redis_host):
                     n += 1
                     confirmed.write(f"{n}\n")
                     confirmed.flush()
-                    # Normal flow: flush any buffered RAM orders first, then push n.
                     while pending:
                         r("LPUSH", "queue", pending.pop(0))
                     r("LPUSH", "queue", n)
                     note("intake.buffered", str(len(pending)))
                     time.sleep(0.025)
                 elif len(pending) < 120 or qlen < 240:
-                    # Backpressure (DB locked & Redis queue full): hold confirmed orders in app RAM!
+                    # Redis queue is full: hold the order here for now.
                     n += 1
                     confirmed.write(f"{n}\n")
                     confirmed.flush()
@@ -93,11 +84,10 @@ def run_intake(redis_host):
                     note("intake.buffered", str(len(pending)))
                     time.sleep(0.03)
                 else:
-                    # Bounded backpressure queue (~120 in app RAM + ~240 in Redis RAM)
-                    # so long-lived baseline copies stay fast to drain in ddmin trials.
+                    # Both queues are full: stop taking orders.
                     time.sleep(0.25)
 
-            # Graceful shutdown: flush all in-memory confirmed orders to Redis before exiting.
+            # Shutting down: queue what is still held here.
             while pending:
                 r("LPUSH", "queue", pending.pop(0))
             note("intake.buffered", "0")
@@ -153,26 +143,12 @@ def run_worker(redis_host, db_host):
         raise
 
 
-def run_stock_count(db_host):
-    import psycopg2
-
-    db = psycopg2.connect(host=db_host, user="postgres", dbname="shop", application_name="stock-count")
-    cur = db.cursor()
-    cur.execute("BEGIN")
-    cur.execute("LOCK TABLE orders IN SHARE MODE")
-    note("stock-count.ready", "locked")
-    while True:
-        time.sleep(60)
-
-
 def main():
     role = sys.argv[1]
     if role == "intake":
         run_intake(sys.argv[2])
     elif role == "worker":
         run_worker(sys.argv[2], sys.argv[3])
-    elif role == "stock-count":
-        run_stock_count(sys.argv[2])
     else:
         sys.exit(f"unknown role: {role}")
 
