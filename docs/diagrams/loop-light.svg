@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 452" width="960" height="452" role="img" aria-label="Production is forked once. Four copies of the fork each get a repair. The one the referee accepts is cut down to one command, which is applied to production."><title>Production is forked once. Four copies of the fork each get a repair. The one the referee accepts is cut down to one command, which is applied to production.</title><defs><marker id="line" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#aab2c2"/></marker><marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9dd0b2"/></marker><marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a9c4ec"/></marker><marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#eba9b0"/></marker></defs><rect x="20" y="126" width="170" height="134" rx="8" fill="#fdeef0" stroke="#eba9b0" stroke-width="1.5"/>
+<text x="36" y="152" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="15" fill="#3b4252" text-anchor="start" font-weight="600">Production</text>
+<text x="36" y="175" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="13" fill="#6b7385" text-anchor="start">app, redis, db</text>
+<text x="36" y="204" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">a lock blocks orders;</text>
+<text x="36" y="222" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">paid ones pile up</text>
+<text x="36" y="240" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">in memory</text>
+<path d="M190 193 L276 193" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#line)"/>
+<text x="233" y="166" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="middle" font-weight="600">1  fork</text>
+<text x="233" y="183" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="middle">~70 ms pause</text>
+<rect x="278" y="146" width="136" height="94" rx="8" fill="#edf3fd" stroke="#a9c4ec" stroke-width="1.5"/>
+<text x="294" y="172" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="15" fill="#3b4252" text-anchor="start" font-weight="600">base</text>
+<text x="294" y="195" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">untouched copy,</text>
+<text x="294" y="213" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">connections open</text>
+<text x="452" y="24" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start" font-weight="600">2  branch</text>
+<text x="526" y="24" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="start">production doesn&#x27;t pause</text>
+<text x="940" y="24" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="end" font-weight="600">3  the referee checks each copy</text>
+<path d="M414 193 L433 193" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="454" y="42" width="244" height="58" rx="8" fill="#f7f7fb" stroke="#d9dce8" stroke-width="1.5"/>
+<text x="470" y="67" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="start">copy 1</text>
+<text x="470" y="86" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">restart app</text>
+<path d="M433 193 L433 71 L452 71" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#line)"/>
+<path d="M698 71 L736 71" fill="none" stroke="#eba9b0" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#red)"/>
+<rect x="738" y="42" width="202" height="58" rx="8" fill="#fdeef0" stroke="#eba9b0" stroke-width="1.5"/>
+<text x="754" y="67" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#a8485a" text-anchor="start" font-weight="600">rejected</text>
+<text x="754" y="86" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">47 orders lost</text>
+<rect x="454" y="118" width="244" height="58" rx="8" fill="#f7f7fb" stroke="#d9dce8" stroke-width="1.5"/>
+<text x="470" y="143" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="start">copy 2</text>
+<text x="470" y="162" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">restart redis</text>
+<path d="M433 193 L433 147 L452 147" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#line)"/>
+<path d="M698 147 L736 147" fill="none" stroke="#eba9b0" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#red)"/>
+<rect x="738" y="118" width="202" height="58" rx="8" fill="#fdeef0" stroke="#eba9b0" stroke-width="1.5"/>
+<text x="754" y="143" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#a8485a" text-anchor="start" font-weight="600">rejected</text>
+<text x="754" y="162" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">207 orders lost</text>
+<rect x="454" y="194" width="244" height="58" rx="8" fill="#f7f7fb" stroke="#d9dce8" stroke-width="1.5"/>
+<text x="470" y="219" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="start">copy 3</text>
+<text x="470" y="238" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">restart Postgres</text>
+<path d="M433 193 L433 223 L452 223" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#line)"/>
+<path d="M698 223 L736 223" fill="none" stroke="#eba9b0" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#red)"/>
+<rect x="738" y="194" width="202" height="58" rx="8" fill="#fdeef0" stroke="#eba9b0" stroke-width="1.5"/>
+<text x="754" y="219" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#a8485a" text-anchor="start" font-weight="600">rejected</text>
+<text x="754" y="238" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">361 stranded in Redis</text>
+<rect x="454" y="270" width="244" height="58" rx="8" fill="#f7f7fb" stroke="#d9dce8" stroke-width="1.5"/>
+<text x="470" y="295" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12" fill="#6b7385" text-anchor="start">copy 4</text>
+<text x="470" y="314" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">8 commands, one of them the fix</text>
+<path d="M433 193 L433 299 L452 299" fill="none" stroke="#aab2c2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#line)"/>
+<path d="M698 299 L736 299" fill="none" stroke="#9dd0b2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#green)"/>
+<rect x="738" y="270" width="202" height="58" rx="8" fill="#ebf7f0" stroke="#9dd0b2" stroke-width="1.5"/>
+<text x="754" y="295" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#2f7a55" text-anchor="start" font-weight="600">accepted</text>
+<text x="754" y="314" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start">558 of 558 stored</text>
+<path d="M839 328 L839 374" fill="none" stroke="#9dd0b2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#green)"/>
+<rect x="620" y="376" width="320" height="58" rx="8" fill="#ebf7f0" stroke="#9dd0b2" stroke-width="1.5"/>
+<text x="636" y="400" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="start" font-weight="600">4  extract-fix</text>
+<text x="636" y="420" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#3b4252" text-anchor="start">8 commands become 1, tested on fresh copies</text>
+<path d="M620 405 L105 405 L105 262" fill="none" stroke="#9dd0b2" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#green)"/>
+<text x="362" y="394" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#3b4252" text-anchor="middle" font-weight="600">5  apply the one proven command</text>
+<text x="362" y="424" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="13" fill="#6b7385" text-anchor="middle">547 of 547 orders stored, none lost</text></svg>
