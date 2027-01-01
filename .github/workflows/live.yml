@@ -39,6 +39,12 @@ jobs:
           sudo iptables -P FORWARD ACCEPT
       - name: Install Virtax
         run: ./scripts/virtax-up.sh
+      - name: On Intel, keep each machine's processor on one CPU (boxd-sh/virtax#3000)
+        run: |
+          if grep -q GenuineIntel /proc/cpuinfo; then
+            mkdir -p live-results
+            sudo nohup ./scripts/pin-vcpus.py >live-results/pinned.txt 2>&1 &
+          fi
       - name: Run the demo ${{ env.ROUNDS }} times
         run: ./scripts/live.sh "$ROUNDS" live-results
       - name: Summary
