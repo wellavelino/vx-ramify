@@ -5,6 +5,8 @@
 
 **Find the smallest fix that is proven to work, on copies of your running system, before you touch production.**
 
+**[Watch the film](https://youtu.be/6WNJi-0j1Yw)** (2:51): the problem, how it works, and the real recordings.
+
 [Virtax](https://github.com/boxd-sh/virtax) forks one running machine. `vx-ramify` (*ramify*: to branch) forks a whole group of them at one moment, with their memory, their disks and the TCP connections open between them. You, or an AI agent, try repairs on the copies. A check of your own decides which repair worked. `extract-fix` then replays it on fresh copies, drops every command that wasn't needed, and gives you what is left to apply to production.
 
 <p align="center">

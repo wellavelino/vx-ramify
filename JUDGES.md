@@ -6,6 +6,8 @@ Everything below runs on plain Virtax (`vx node list` answers) — no config fil
 
 ## Minute 0–1: See It Work Without Installing Anything
 
+- **[The film](https://youtu.be/6WNJi-0j1Yw)** (2:51), with the real recordings from 1:20 on.
+
 0. **On GitHub's machines:** the [`live` workflow](https://github.com/wellavelino/vx-ramify/actions/workflows/live.yml) installs Virtax `0.1.27` on an empty machine and runs the whole demo, 3 times on each of 3 machines. Fork the repo and press *Run workflow* to do it yourself.
 1. **5-beat live CLI proof (45 s on Virtax `0.1.27`):** [`docs/demo.gif`](docs/demo.gif)
    - Beat 1: Live uncommitted SSL Postgres transaction (`pg_backend_pid = 7144`) forked across isolated Virtax networks → `COMMIT` in `t1`, `ROLLBACK` in `t2`, untouched in original.
